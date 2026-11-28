@@ -933,7 +933,7 @@ async function runCodingShadowGitBashRewind(paths, ledger) {
     shadowGit,
   });
   const bashRes = await execute(bash, "eval-shadow-bash-1", {
-    command: `${JSON.stringify(process.execPath)} -e 'const fs=require("node:fs"); fs.writeFileSync("tracked.txt","v2\\n"); fs.writeFileSync("generated.log","artifact\\n");'`,
+    command: `${JSON.stringify(process.execPath)} -e "const fs=require('node:fs'); const lf=String.fromCharCode(10); fs.writeFileSync('tracked.txt','v2'+lf); fs.writeFileSync('generated.log','artifact'+lf);"`,
   });
   assert.notEqual(bashRes.isError, true);
   assert.equal(await fs.readFile(tracked, "utf8"), "v2\n");
@@ -998,6 +998,22 @@ async function runCodingLazyMcpToolSearch(paths, ledger) {
   );
 }
 
+async function clearReadOnlyBestEffort(target) {
+  let entries;
+  try {
+    entries = await fs.readdir(target, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = path.join(target, entry.name);
+    if (entry.isDirectory()) {
+      await clearReadOnlyBestEffort(full);
+    }
+    await fs.chmod(full, 0o666).catch(() => undefined);
+  }
+}
+
 async function runCase(testCase) {
   const paths = await fixture();
   paths.caseId = testCase.id;
@@ -1052,6 +1068,9 @@ async function runCase(testCase) {
         fail(`unknown case kind ${testCase.kind}`);
     }
   } finally {
+    if (process.platform === "win32") {
+      await clearReadOnlyBestEffort(paths.root);
+    }
     await fs.rm(paths.root, { recursive: true, force: true });
   }
 }
