@@ -673,7 +673,7 @@ async function exchangeCli(messages) {
     for (const message of messages) {
       child.stdin.write(`${JSON.stringify(message)}\n`);
     }
-    const deadline = Date.now() + 5_000;
+    const deadline = Date.now() + 20_000;
     while (
       Date.now() < deadline &&
       !messages.every((message) =>

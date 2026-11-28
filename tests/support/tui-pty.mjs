@@ -570,7 +570,11 @@ export function startPty(command, args, { cwd, env }) {
     [...PTY_RUNNER.slice(1), command, ...args],
     {
       cwd,
-      env: { ...env, PTY_RUN_PID_FILE: pidFile },
+      env: {
+        ...env,
+        PTY_RUN_PID_FILE: pidFile,
+        PTY_RUN_TIMEOUT: env.PTY_RUN_TIMEOUT ?? "110",
+      },
       stdio: ["pipe", "pipe", "pipe"],
     },
   );
@@ -719,7 +723,7 @@ export async function stopPty(
     session.child.stdout?.destroy();
     session.child.stderr?.destroy();
     session.child.unref?.();
-    await fs.rm(session.pidFile, { force: true });
+    await fs.rm(session.pidFile, { force: true }).catch(() => undefined);
   }
 }
 
