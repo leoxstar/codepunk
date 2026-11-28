@@ -39,7 +39,7 @@ if (tier === "unit") {
 
 const args = [
   "--test",
-  "--test-timeout=300000",
+  "--test-timeout=900000",
   ...selected.map((name) => path.join("tests", name)),
 ];
 

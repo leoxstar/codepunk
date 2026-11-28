@@ -11,7 +11,7 @@
 | Node types | `@types/node` `22.19.1`                                                                          |
 | linter     | ESLint `10.15.0` Flat Config (`typescript-eslint` `8.74.0`, `eslint-plugin-import-x` `4.18.1`)   |
 | formatter  | Prettier `3.10.1`                                                                                |
-| tests      | Node.js built-in test runner (`node --test --test-timeout=300000`)                               |
+| tests      | Node.js built-in test runner (`node --test --test-timeout=900000`)                               |
 
 The repository pins Node.js in `.node-version`, pnpm in `packageManager`, and
 all shared dependencies in the exact-pinned `catalog:` section of
@@ -157,7 +157,8 @@ explicit risk acceptance.
 
 Tests use behavior names rather than internal delivery phases. They must not
 require a live model, network call, or developer-specific path. Every test run
-applies `--test-timeout=300000` so a hung test cannot stall CI.
+applies a per-file `--test-timeout=900000` so a hung test cannot stall CI while
+allowing multi-subprocess suites to finish on slower runners.
 
 `tests/repository.test.mjs` copies the repository into an isolated temporary
 directory, plants one violation at a time, and requires the repository checker

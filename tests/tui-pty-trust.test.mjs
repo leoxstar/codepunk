@@ -51,6 +51,7 @@ test("a real pty asks before a project instruction file is trusted", async () =>
     });
     try {
       await waitForOutput(session, "Project trust", "trust prompt");
+      await waitForOutput(session, "esc/ctrl+c cancel", "trust prompt footer");
       assert.match(session.output(), /AGENTS\.md/u);
       assert.match(session.output(), /sha256:[a-f0-9]{12}\u2026/u);
       assert.doesNotMatch(session.output(), /sha256:[a-f0-9]{64}/u);
@@ -152,6 +153,11 @@ test("a real pty remembers the default trust choice", async () => {
     const first = startPty(process.execPath, [cli], { cwd: project, env });
     try {
       await waitForOutput(first, "Project trust", "first trust prompt");
+      await waitForOutput(
+        first,
+        "esc/ctrl+c cancel",
+        "first trust prompt footer",
+      );
       first.child.stdin.write("\r");
       await waitForOutput(first, "codepunk · auto/auto", "first startup");
       await waitForOutput(first, "trust trusted (saved)", "remembered status");
@@ -225,6 +231,7 @@ test("a real pty applies a custom per-resource trust decision", async () => {
     });
     try {
       await waitForOutput(session, "Project trust", "trust prompt");
+      await waitForOutput(session, "esc/ctrl+c cancel", "trust prompt footer");
       assert.doesNotMatch(session.output(), /Customize resources/u);
       assert.doesNotMatch(
         session.output(),
@@ -404,6 +411,7 @@ test("a real pty explains an ancestor trust decision without inheriting it", asy
     });
     try {
       await waitForOutput(session, "Project trust", "trust prompt");
+      await waitForOutput(session, "esc/ctrl+c cancel", "trust prompt footer");
       const output = stripAnsi(session.output()).replace(/\s+/gu, " ");
       assert.match(
         output,
@@ -448,6 +456,7 @@ test("a real pty cancels workspace trust without hanging", async () => {
     });
     try {
       await waitForOutput(session, "Project trust", "trust prompt");
+      await waitForOutput(session, "esc/ctrl+c cancel", "trust prompt footer");
       session.child.stdin.write("\u001b");
       const result = await Promise.race([
         session.exited,
@@ -494,6 +503,7 @@ test("a real pty can deny workspace trust for one session without saving", async
     });
     try {
       await waitForOutput(session, "Project trust", "trust prompt");
+      await waitForOutput(session, "esc/ctrl+c cancel", "trust prompt footer");
       assert.match(
         stripAnsi(session.output()),
         /Do not trust for this session only/u,

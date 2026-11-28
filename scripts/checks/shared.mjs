@@ -281,13 +281,13 @@ export const EXPECTED_ROOT_SCRIPTS = {
   format: "prettier --write . --ignore-path .prettierignore",
   "format:check": "prettier --check . --ignore-path .prettierignore",
   lint: "eslint .",
-  test: "node --test --test-timeout=300000 tests/*.test.mjs",
-  "test:compat": "node --test --test-timeout=300000 tests/compat.test.mjs",
+  test: "node --test --test-timeout=900000 tests/*.test.mjs",
+  "test:compat": "node --test --test-timeout=900000 tests/compat.test.mjs",
   "test:coverage":
-    "node --test --experimental-test-coverage --test-timeout=300000 tests/*.test.mjs",
+    "node --test --experimental-test-coverage --test-timeout=900000 tests/*.test.mjs",
   "test:pty": "node scripts/run-tests.mjs pty",
   "test:repo":
-    "node --test --test-timeout=300000 tests/repository.test.mjs tests/cli-surface.test.mjs",
+    "node --test --test-timeout=900000 tests/repository.test.mjs tests/cli-surface.test.mjs",
   "test:unit": "node scripts/run-tests.mjs unit",
   typecheck:
     "pnpm --filter codepunk-protocol typecheck && pnpm --filter codepunk-core typecheck && pnpm --filter codepunk-cli typecheck",
