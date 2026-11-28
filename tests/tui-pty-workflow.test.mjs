@@ -1015,167 +1015,123 @@ test("/login and /logout reach the Pi host instead of being intercepted", async 
   });
 });
 
-test(
-  "a real pty resumes another session without restarting the CLI",
-  { timeout: 120_000 },
-  async (t) => {
-    let phase = "setup";
-    let finished = false;
-    t.signal.addEventListener(
-      "abort",
-      () => {
-        if (!finished) {
-          t.diagnostic(
-            `aborted at phase=${phase} resources=${JSON.stringify(process.getActiveResourcesInfo?.() ?? [])}`,
-          );
-        }
-      },
-      { once: true },
+test("a real pty resumes another session without restarting the CLI", async () => {
+  await withTempDirectory("codepunk-tui-resume-", async (root) => {
+    const project = path.join(root, "project");
+    const home = path.join(root, "home");
+    await fs.mkdir(project);
+    await fs.mkdir(home);
+    await execFileAsync("git", ["init", "-q"], { cwd: project });
+    await fs.writeFile(
+      path.join(home, "config.toml"),
+      '[sandbox]\nmode = "uncovered"\n',
     );
-    await withTempDirectory("codepunk-tui-resume-", async (root) => {
-      const project = path.join(root, "project");
-      const home = path.join(root, "home");
-      await fs.mkdir(project);
-      await fs.mkdir(home);
-      await execFileAsync("git", ["init", "-q"], { cwd: project });
-      await fs.writeFile(
-        path.join(home, "config.toml"),
-        '[sandbox]\nmode = "uncovered"\n',
-      );
-      const model = await startTextModelServer();
-      await fs.writeFile(
-        path.join(home, "models.json"),
-        JSON.stringify({
-          providers: {
-            local: {
-              name: "Local",
-              baseUrl: model.baseUrl,
-              api: "openai-completions",
-              apiKey: "test",
-              models: [
-                {
-                  id: "chat",
-                  name: "Chat",
-                  reasoning: false,
-                  contextWindow: 128000,
-                  maxTokens: 1024,
-                },
-              ],
-            },
+    const model = await startTextModelServer();
+    await fs.writeFile(
+      path.join(home, "models.json"),
+      JSON.stringify({
+        providers: {
+          local: {
+            name: "Local",
+            baseUrl: model.baseUrl,
+            api: "openai-completions",
+            apiKey: "test",
+            models: [
+              {
+                id: "chat",
+                name: "Chat",
+                reasoning: false,
+                contextWindow: 128000,
+                maxTokens: 1024,
+              },
+            ],
           },
-        }),
-      );
+        },
+      }),
+    );
+    try {
+      const cli = await ensureBuilt();
+      const env = {
+        ...BASE_ENV,
+        CODEPUNK_HOME: home,
+        PI_OFFLINE: "1",
+        TERM: "xterm-256color",
+        NO_COLOR: "1",
+      };
+      const first = startPty(process.execPath, [cli], { cwd: project, env });
+      let firstId;
       try {
-        const cli = await ensureBuilt();
-        const env = {
-          ...BASE_ENV,
-          CODEPUNK_HOME: home,
-          PI_OFFLINE: "1",
-          TERM: "xterm-256color",
-          NO_COLOR: "1",
-        };
-        phase = "first:startPty";
-        const first = startPty(process.execPath, [cli], { cwd: project, env });
-        let firstId;
-        try {
-          phase = "first:startup";
-          await waitForOutput(first, "codepunk · local/chat", "first startup");
-          phase = "first:question1";
-          first.child.stdin.write("first question\r");
-          await waitForOutput(first, "CHILD_OK", "first model reply");
-          phase = "first:question2";
-          const firstMarker = first.output().length;
-          first.child.stdin.write("unique-body-marker\r");
-          await waitForOutputAfter(
-            first,
-            firstMarker,
-            "CHILD_OK",
-            "first marker reply",
-          );
-          phase = "first:session";
-          await runCommandAfter(first, "/session", "session: ");
-          const ids = [
-            ...first.output().matchAll(/session: ([0-9A-Z]{10,})/gu),
-          ];
-          firstId = ids.at(-1)?.[1];
-          assert.ok(firstId);
-          phase = "first:quit";
-          first.child.stdin.write("/quit\r");
-          const exited = await Promise.race([
-            first.exited,
-            new Promise((resolve) =>
-              setTimeout(
-                () => resolve({ code: "timeout", signal: null }),
-                20_000,
-              ),
+        await waitForOutput(first, "codepunk · local/chat", "first startup");
+        first.child.stdin.write("first question\r");
+        await waitForOutput(first, "CHILD_OK", "first model reply");
+        const firstMarker = first.output().length;
+        first.child.stdin.write("unique-body-marker\r");
+        await waitForOutputAfter(
+          first,
+          firstMarker,
+          "CHILD_OK",
+          "first marker reply",
+        );
+        await runCommandAfter(first, "/session", "session: ");
+        const ids = [...first.output().matchAll(/session: ([0-9A-Z]{10,})/gu)];
+        firstId = ids.at(-1)?.[1];
+        assert.ok(firstId);
+        first.child.stdin.write("/quit\r");
+        const exited = await Promise.race([
+          first.exited,
+          new Promise((resolve) =>
+            setTimeout(
+              () => resolve({ code: "timeout", signal: null }),
+              20_000,
             ),
-          ]);
-          assert.deepEqual(exited, { code: 0, signal: null });
-        } finally {
-          phase = "first:stopPty";
-          await stopPty(first);
-        }
-
-        phase = "second:startPty";
-        const second = startPty(process.execPath, [cli, "--new-session"], {
-          cwd: project,
-          env,
-        });
-        try {
-          phase = "second:startup";
-          await waitForOutput(
-            second,
-            "codepunk · local/chat",
-            "second startup",
-          );
-          phase = "second:question";
-          second.child.stdin.write("second question\r");
-          await waitForOutput(second, "CHILD_OK", "second model reply");
-          phase = "second:session";
-          await runCommandAfter(second, "/session", "session: ");
-          const ids = [
-            ...second.output().matchAll(/session: ([0-9A-Z]{10,})/gu),
-          ];
-          const secondId = ids.at(-1)?.[1];
-          assert.ok(secondId);
-          assert.notEqual(secondId, firstId);
-
-          phase = "second:resume";
-          await runCommandAfter(
-            second,
-            "/resume unique-body-marker",
-            `resumed session ${firstId}`,
-          );
-          phase = "second:sessionAfterResume";
-          await runCommandAfter(second, "/session", `session: ${firstId}`);
-          phase = "second:afterResumeTurn";
-          second.child.stdin.write("after resume\r");
-          await waitForOutput(second, "CHILD_OK", "model reply after resume");
-          phase = "second:quit";
-          second.child.stdin.write("/quit\r");
-          const exited = await Promise.race([
-            second.exited,
-            new Promise((resolve) =>
-              setTimeout(
-                () => resolve({ code: "timeout", signal: null }),
-                20_000,
-              ),
-            ),
-          ]);
-          assert.deepEqual(exited, { code: 0, signal: null });
-        } finally {
-          phase = "second:stopPty";
-          await stopPty(second);
-        }
+          ),
+        ]);
+        assert.deepEqual(exited, { code: 0, signal: null });
       } finally {
-        phase = "closeHttpServer";
-        await closeHttpServer(model.server);
-        phase = "removeTempDirectory";
+        await stopPty(first);
       }
-    });
-    finished = true;
-  },
-);
+
+      const second = startPty(process.execPath, [cli, "--new-session"], {
+        cwd: project,
+        env,
+      });
+      try {
+        await waitForOutput(second, "codepunk · local/chat", "second startup");
+        second.child.stdin.write("second question\r");
+        await waitForOutput(second, "CHILD_OK", "second model reply");
+        await runCommandAfter(second, "/session", "session: ");
+        const ids = [...second.output().matchAll(/session: ([0-9A-Z]{10,})/gu)];
+        const secondId = ids.at(-1)?.[1];
+        assert.ok(secondId);
+        assert.notEqual(secondId, firstId);
+
+        await runCommandAfter(
+          second,
+          "/resume unique-body-marker",
+          `resumed session ${firstId}`,
+        );
+        await runCommandAfter(second, "/session", `session: ${firstId}`);
+        second.child.stdin.write("after resume\r");
+        await waitForOutput(second, "CHILD_OK", "model reply after resume");
+        second.child.stdin.write("/quit\r");
+        const exited = await Promise.race([
+          second.exited,
+          new Promise((resolve) =>
+            setTimeout(
+              () => resolve({ code: "timeout", signal: null }),
+              20_000,
+            ),
+          ),
+        ]);
+        assert.deepEqual(exited, { code: 0, signal: null });
+      } finally {
+        await stopPty(second);
+      }
+    } finally {
+      await closeHttpServer(model.server);
+    }
+  });
+});
 
 test("a real pty starts a new session in place", async () => {
   await withTempDirectory("codepunk-tui-new-", async (root) => {

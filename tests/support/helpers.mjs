@@ -474,13 +474,48 @@ async function withTempDirectoryIn(base, prefix, callback) {
  * even though no product state is wrong, so retry the recursive removal on
  * the platform where the race exists.
  */
+const TRANSIENT_RM_CODES = new Set(["EBUSY", "EPERM", "ENOTEMPTY", "EACCES"]);
+
+async function clearReadOnlyBestEffort(target) {
+  let entries;
+  try {
+    entries = await fs.readdir(target, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = path.join(target, entry.name);
+    if (entry.isDirectory()) {
+      await clearReadOnlyBestEffort(full);
+    }
+    await fs.chmod(full, 0o666).catch(() => undefined);
+  }
+}
+
 async function removeTempDirectory(directory) {
-  await fs.rm(directory, {
-    recursive: true,
-    force: true,
-    ...(process.platform === "win32"
-      ? { maxRetries: 10, retryDelay: 100 }
-      : {}),
+  if (process.platform !== "win32") {
+    await fs.rm(directory, { recursive: true, force: true });
+    return;
+  }
+  // Avoid passing `maxRetries` to `fs.promises.rm` on Windows: Node 22's
+  // internal rimraf retry loop can spin indefinitely on transiently locked
+  // ConPTY or Shadow Git directories. Use an explicit bounded retry loop.
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      await fs.rm(directory, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (!TRANSIENT_RM_CODES.has(error?.code)) {
+        throw error;
+      }
+      await clearReadOnlyBestEffort(directory);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  await fs.rm(directory, { recursive: true, force: true }).catch((error) => {
+    if (!TRANSIENT_RM_CODES.has(error?.code)) {
+      throw error;
+    }
   });
 }
 

@@ -731,6 +731,7 @@ export async function waitForOutput(session, marker, label) {
   const started = Date.now();
   while (Date.now() - started < 20_000) {
     if (stripAnsi(session.output()).includes(marker)) {
+      await waitForQuiet(session, 50, 400).catch(() => undefined);
       return;
     }
     if (session.child.exitCode !== null) {
@@ -751,6 +752,7 @@ export async function waitForOutputAfter(session, mark, marker, label) {
   const started = Date.now();
   while (Date.now() - started < 20_000) {
     if (stripAnsi(session.output().slice(mark)).includes(marker)) {
+      await waitForQuiet(session, 50, 400).catch(() => undefined);
       return;
     }
     if (session.child.exitCode !== null) {

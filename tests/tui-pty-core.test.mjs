@@ -1704,6 +1704,12 @@ test("a real pty manages MCP auth without leaving the TUI", async () => {
         "MCP server to sign out",
         "/mcp logout selector",
       );
+      await waitForOutputAfter(
+        session,
+        logoutMark,
+        "beta",
+        "/mcp logout options",
+      );
       assert.match(
         stripAnsi(session.output().slice(logoutMark)),
         /\u2192 alpha/u,
@@ -2208,106 +2214,78 @@ test("a real pty projects search, todo, and plan tool output", async () => {
   });
 });
 
-test(
-  "/init sends the repository-evidence prompt to the selected model",
-  { timeout: 120_000 },
-  async (t) => {
-    let phase = "setup";
-    let finished = false;
-    t.signal.addEventListener(
-      "abort",
-      () => {
-        if (!finished) {
-          t.diagnostic(
-            `aborted at phase=${phase} resources=${JSON.stringify(process.getActiveResourcesInfo?.() ?? [])}`,
-          );
-        }
-      },
-      { once: true },
+test("/init sends the repository-evidence prompt to the selected model", async () => {
+  await withTempDirectory("codepunk-tui-init-model-", async (root) => {
+    const project = path.join(root, "project");
+    const home = path.join(root, "home");
+    await fs.mkdir(project);
+    await fs.mkdir(home);
+    await execFileAsync("git", ["init", "-q"], { cwd: project });
+    const model = await startTextModelServer();
+    await fs.writeFile(
+      path.join(home, "config.toml"),
+      '[sandbox]\nmode = "uncovered"\n',
     );
-    await withTempDirectory("codepunk-tui-init-model-", async (root) => {
-      const project = path.join(root, "project");
-      const home = path.join(root, "home");
-      await fs.mkdir(project);
-      await fs.mkdir(home);
-      await execFileAsync("git", ["init", "-q"], { cwd: project });
-      const model = await startTextModelServer();
-      await fs.writeFile(
-        path.join(home, "config.toml"),
-        '[sandbox]\nmode = "uncovered"\n',
-      );
-      await fs.writeFile(
-        path.join(home, "models.json"),
-        JSON.stringify({
-          providers: {
-            local: {
-              name: "Local",
-              baseUrl: model.baseUrl,
-              api: "openai-completions",
-              apiKey: "test",
-              models: [
-                {
-                  id: "local-test",
-                  name: "Local Test",
-                  api: "openai-completions",
-                  contextWindow: 128000,
-                  maxTokens: 1024,
-                },
-              ],
-            },
-          },
-        }),
-      );
-      const cli = await ensureBuilt();
-      phase = "startPty";
-      const session = startPty(
-        process.execPath,
-        [cli, "--model", "local/local-test"],
-        {
-          cwd: project,
-          env: {
-            ...BASE_ENV,
-            CODEPUNK_HOME: home,
-            PI_OFFLINE: "1",
-            TERM: "xterm-256color",
-            NO_COLOR: "1",
+    await fs.writeFile(
+      path.join(home, "models.json"),
+      JSON.stringify({
+        providers: {
+          local: {
+            name: "Local",
+            baseUrl: model.baseUrl,
+            api: "openai-completions",
+            apiKey: "test",
+            models: [
+              {
+                id: "local-test",
+                name: "Local Test",
+                api: "openai-completions",
+                contextWindow: 128000,
+                maxTokens: 1024,
+              },
+            ],
           },
         },
+      }),
+    );
+    const cli = await ensureBuilt();
+    const session = startPty(
+      process.execPath,
+      [cli, "--model", "local/local-test"],
+      {
+        cwd: project,
+        env: {
+          ...BASE_ENV,
+          CODEPUNK_HOME: home,
+          PI_OFFLINE: "1",
+          TERM: "xterm-256color",
+          NO_COLOR: "1",
+        },
+      },
+    );
+    try {
+      await waitForOutput(session, "codepunk · local/local-test", "startup");
+      await runCommandAfter(session, "/init", "CHILD_OK");
+      assert.match(
+        session.output(),
+        /The new file applies when the next session starts\./u,
       );
-      try {
-        phase = "waitForStartup";
-        await waitForOutput(session, "codepunk · local/local-test", "startup");
-        phase = "runInit";
-        await runCommandAfter(session, "/init", "CHILD_OK");
-        assert.match(
-          session.output(),
-          /The new file applies when the next session starts\./u,
-        );
-        assert.ok(model.requests.length > 0);
-        const request = JSON.stringify(model.requests);
-        assert.match(request, /Create the repository guidance file/u);
-        assert.match(request, /AGENTS\.md/u);
-        assert.match(request, /Keep it under 120 lines/u);
-        phase = "quit";
-        session.child.stdin.write("/quit\r");
-        const result = await Promise.race([
-          session.exited,
-          new Promise((resolve) =>
-            setTimeout(
-              () => resolve({ code: "timeout", signal: null }),
-              20_000,
-            ),
-          ),
-        ]);
-        assert.deepEqual(result, { code: 0, signal: null });
-      } finally {
-        phase = "stopPty";
-        await stopPty(session);
-        phase = "closeHttpServer";
-        await closeHttpServer(model.server);
-        phase = "removeTempDirectory";
-      }
-    });
-    finished = true;
-  },
-);
+      assert.ok(model.requests.length > 0);
+      const request = JSON.stringify(model.requests);
+      assert.match(request, /Create the repository guidance file/u);
+      assert.match(request, /AGENTS\.md/u);
+      assert.match(request, /Keep it under 120 lines/u);
+      session.child.stdin.write("/quit\r");
+      const result = await Promise.race([
+        session.exited,
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ code: "timeout", signal: null }), 20_000),
+        ),
+      ]);
+      assert.deepEqual(result, { code: 0, signal: null });
+    } finally {
+      await stopPty(session);
+      await closeHttpServer(model.server);
+    }
+  });
+});
