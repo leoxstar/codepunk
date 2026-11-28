@@ -14,6 +14,7 @@ import {
   BASE_ENV,
   IMAGE_PNG_BASE64,
   SRT_PTY_SKIP,
+  closeHttpServer,
   closeOverlay,
   core,
   execFileAsync,
@@ -439,8 +440,7 @@ test("a real pty plans a requested task in plan mode", async () => {
       );
     } finally {
       await stopPty(session);
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -608,8 +608,7 @@ test("a real pty covers Goal, hooks, and structured review events", async () => 
       );
     } finally {
       await stopPty(session);
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -913,8 +912,7 @@ test("a real pty lists presets and roles and applies a preset", async () => {
       assert.deepEqual(result, { code: 0, signal: null });
     } finally {
       await stopPty(session);
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -988,6 +986,12 @@ test("a real pty generates an image through a configured image model", async () 
         mark,
         "Approval required",
         "image generation approval prompt",
+      );
+      await waitForOutputAfter(
+        session,
+        mark,
+        "esc cancel",
+        "image generation approval footer",
       );
       assert.match(
         stripAnsi(session.output().slice(mark)),
@@ -1213,8 +1217,7 @@ test("a real pty generates an image through a configured image model", async () 
       }
     } finally {
       await stopPty(session);
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -1323,8 +1326,7 @@ test("a real pty records a failed image input when dispatch is rejected", async 
         assert.match(record.output_preview, /already processing/u);
       } finally {
         await stopPty(session);
-        server.closeAllConnections();
-        server.close();
+        await closeHttpServer(server);
       }
     },
   );
@@ -1447,8 +1449,7 @@ test("a real pty undoes and redoes Codepunk file changes", async (t) => {
       assert.deepEqual(result, { code: 0, signal: null });
     } finally {
       await stopPty(session);
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -1550,8 +1551,7 @@ test("a real pty signs a settled run with an explicit verdict", async () => {
       assert.deepEqual(result, { code: 0, signal: null });
     } finally {
       await stopPty(session);
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -2203,8 +2203,7 @@ test("a real pty projects search, todo, and plan tool output", async () => {
       assert.deepEqual(result, { code: 0, signal: null });
     } finally {
       await stopPty(session);
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -2280,8 +2279,7 @@ test("/init sends the repository-evidence prompt to the selected model", async (
       assert.deepEqual(result, { code: 0, signal: null });
     } finally {
       await stopPty(session);
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });

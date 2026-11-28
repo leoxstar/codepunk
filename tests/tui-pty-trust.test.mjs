@@ -181,8 +181,8 @@ test("a real pty remembers the default trust choice", async () => {
     const second = startPty(process.execPath, [cli], { cwd: project, env });
     try {
       await waitForOutput(second, "codepunk · auto/auto", "trusted restart");
+      await waitForOutput(second, "trust trusted (saved)", "saved trust label");
       assert.doesNotMatch(second.output(), /Trust this workspace\?/u);
-      assert.match(second.output(), /trust trusted \(saved\)/u);
       second.child.stdin.write("/quit\r");
       const result = await Promise.race([
         second.exited,
@@ -366,7 +366,11 @@ test("a real pty labels an explicit one-run trust decision", async () => {
     });
     try {
       await waitForOutput(session, "codepunk · auto/auto", "startup");
-      assert.match(session.output(), /trust trusted \(one run\)/u);
+      await waitForOutput(
+        session,
+        "trust trusted (one run)",
+        "one-run trust label",
+      );
       await assert.rejects(
         fs.readFile(path.join(home, "trust.json"), "utf8"),
         /ENOENT/u,
@@ -510,7 +514,11 @@ test("a real pty can deny workspace trust for one session without saving", async
       );
       session.child.stdin.write("\u001b[B\u001b[B\u001b[B\r");
       await waitForOutput(session, "codepunk · auto/auto", "startup");
-      assert.match(session.output(), /trust untrusted \(session only\)/u);
+      await waitForOutput(
+        session,
+        "trust untrusted (session only)",
+        "session-only untrusted label",
+      );
       await assert.rejects(
         fs.readFile(path.join(home, "trust.json"), "utf8"),
         /ENOENT/u,
@@ -963,6 +971,12 @@ test(
           rulesMark,
           "Scoped rules: 1 (profile ask)",
           "scoped rules command",
+        );
+        await waitForOutputAfter(
+          first,
+          rulesMark,
+          "esc close",
+          "scoped rules footer",
         );
         assert.match(
           first.output().slice(rulesMark),

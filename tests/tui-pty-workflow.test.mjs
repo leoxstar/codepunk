@@ -9,6 +9,7 @@ import {
 } from "./support/helpers.mjs";
 import {
   BASE_ENV,
+  closeHttpServer,
   closeOverlay,
   execFileAsync,
   runCommandAfter,
@@ -17,7 +18,6 @@ import {
   startTextModelServer,
   startWriteModelServer,
   stopPty,
-  stripAnsi,
   waitFor,
   waitForOutput,
   waitForOutputAfter,
@@ -1128,8 +1128,7 @@ test("a real pty resumes another session without restarting the CLI", async () =
         await stopPty(second);
       }
     } finally {
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -1359,8 +1358,7 @@ test("a real pty navigates the session tree and forks into a child session", asy
         await stopPty(session);
       }
     } finally {
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -1454,8 +1452,7 @@ test("a real pty queues input as steering while the model is streaming", async (
         await stopPty(session);
       }
     } finally {
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -1515,7 +1512,11 @@ test("a real pty surfaces a stopped budget and refuses more model calls", async 
       });
       try {
         await waitForOutput(session, "codepunk · local/chat", "startup");
-        assert.match(stripAnsi(session.output()), /budget 0\/1 tokens/u);
+        await waitForOutput(
+          session,
+          "budget 0/1 tokens",
+          "initial budget status",
+        );
         session.child.stdin.write("first question\r");
         await waitForOutput(session, "CHILD_OK", "first model reply");
         await waitForOutput(
@@ -1566,8 +1567,7 @@ test("a real pty surfaces a stopped budget and refuses more model calls", async 
         await stopPty(session);
       }
     } finally {
-      model.server.closeAllConnections?.();
-      await new Promise((resolve) => model.server.close(resolve));
+      await closeHttpServer(model.server);
     }
   });
 });
@@ -1811,8 +1811,7 @@ test("a real pty runs /subagent as a read-only child session", async () => {
       assert.deepEqual(result, { code: 0, signal: null });
     } finally {
       await stopPty(session);
-      modelServer.server.closeAllConnections?.();
-      await new Promise((resolve) => modelServer.server.close(resolve));
+      await closeHttpServer(modelServer.server);
     }
   });
 });
@@ -2013,8 +2012,7 @@ test("a real pty reviews, signs, and merges a mutating subagent worktree", async
       assert.deepEqual(result, { code: 0, signal: null });
     } finally {
       await stopPty(session);
-      modelServer.server.closeAllConnections?.();
-      await new Promise((resolve) => modelServer.server.close(resolve));
+      await closeHttpServer(modelServer.server);
     }
   });
 });

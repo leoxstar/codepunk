@@ -50,6 +50,7 @@ export async function startTextModelServer() {
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
+        connection: "close",
       });
       const send = (value) => {
         response.write(`data: ${JSON.stringify(value)}\n\n`);
@@ -247,6 +248,7 @@ export async function startPlanRoundModelServer() {
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
+        connection: "close",
       });
       const send = (value) => {
         response.write(`data: ${JSON.stringify(value)}\n\n`);
@@ -350,6 +352,7 @@ export async function startToolProjectionModelServer() {
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
+        connection: "close",
       });
       const send = (value) => {
         response.write(`data: ${JSON.stringify(value)}\n\n`);
@@ -470,6 +473,7 @@ export async function startWriteModelServer({ path: targetPath, content }) {
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
+        connection: "close",
       });
       const send = (value) => {
         response.write(`data: ${JSON.stringify(value)}\n\n`);
@@ -608,6 +612,50 @@ export async function waitForPtyExit(exited, timeoutMs) {
   }
 }
 
+export async function closeHttpServer(server, timeoutMs = 5_000) {
+  server.unref?.();
+  let timer;
+  try {
+    const closed = new Promise((resolve) => server.close(() => resolve()));
+    server.closeIdleConnections?.();
+    server.closeAllConnections?.();
+    await Promise.race([
+      closed,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runTaskkill(pid, timeoutMs = 5_000) {
+  let timer;
+  let killer;
+  try {
+    killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      windowsHide: true,
+      stdio: "ignore",
+    });
+    const exited = new Promise((resolve) => {
+      killer.once("exit", () => resolve());
+      killer.once("error", () => resolve());
+    });
+    await Promise.race([
+      exited,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    killer?.unref?.();
+  }
+}
+
 export async function killPtyGroup(session) {
   let pid;
   try {
@@ -619,14 +667,7 @@ export async function killPtyGroup(session) {
     return null;
   }
   if (process.platform === "win32") {
-    await new Promise((resolve) => {
-      execFile(
-        "taskkill",
-        ["/PID", String(pid), "/T", "/F"],
-        { windowsHide: true, timeout: 5_000 },
-        () => resolve(),
-      );
-    });
+    await runTaskkill(pid);
     return pid;
   }
   try {
@@ -649,14 +690,7 @@ export async function stopPty(
     ptyPid = await killPtyGroup(session);
     if (session.child.exitCode === null && session.child.signalCode === null) {
       if (process.platform === "win32" && session.child.pid !== undefined) {
-        await new Promise((resolve) => {
-          execFile(
-            "taskkill",
-            ["/PID", String(session.child.pid), "/T", "/F"],
-            { windowsHide: true, timeout: 5_000 },
-            () => resolve(),
-          );
-        });
+        await runTaskkill(session.child.pid);
       }
       session.child.kill("SIGTERM");
       const graceful = await waitForPtyExit(session.terminated, gracefulMs);
@@ -829,9 +863,38 @@ export async function waitFor(predicate, label, timeoutMs = 20_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+const TRANSIENT_FS_CODES = new Set(["ENOENT", "EPERM", "EBUSY"]);
+
+async function readJsonlBestEffort(filePath) {
+  let content;
+  try {
+    content = await fs.readFile(filePath, "utf8");
+  } catch (error) {
+    if (TRANSIENT_FS_CODES.has(error?.code)) {
+      return [];
+    }
+    throw error;
+  }
+  const records = [];
+  for (const line of content.split("\n")) {
+    if (line.length === 0) {
+      continue;
+    }
+    try {
+      records.push(JSON.parse(line));
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  return records;
+}
+
 export async function readEvidence(home) {
   const entries = await fs.readdir(home, { recursive: true }).catch((error) => {
-    if (["ENOENT", "EPERM", "EBUSY"].includes(error?.code)) {
+    if (TRANSIENT_FS_CODES.has(error?.code)) {
       return [];
     }
     throw error;
@@ -841,12 +904,7 @@ export async function readEvidence(home) {
     if (!entry.endsWith(".jsonl") || !entry.includes("evidence")) {
       continue;
     }
-    const lines = (await fs.readFile(path.join(home, entry), "utf8"))
-      .split("\n")
-      .filter((line) => line.length > 0);
-    for (const line of lines) {
-      records.push(JSON.parse(line));
-    }
+    records.push(...(await readJsonlBestEffort(path.join(home, entry))));
   }
   return records;
 }
@@ -855,16 +913,20 @@ export async function waitForBashResult(home, command, minimumMatches = 1) {
   return waitFor(async () => {
     let matches = 0;
     let latest = null;
-    const entries = await fs.readdir(home, { recursive: true });
+    const entries = await fs
+      .readdir(home, { recursive: true })
+      .catch((error) => {
+        if (TRANSIENT_FS_CODES.has(error?.code)) {
+          return [];
+        }
+        throw error;
+      });
     for (const entry of entries) {
       if (!entry.endsWith("session.jsonl")) {
         continue;
       }
-      const lines = (await fs.readFile(path.join(home, entry), "utf8"))
-        .split("\n")
-        .filter((line) => line.length > 0);
-      for (const line of lines) {
-        const record = JSON.parse(line);
+      const records = await readJsonlBestEffort(path.join(home, entry));
+      for (const record of records) {
         if (
           record.type === "codepunk/event" &&
           record.kind === "bash/result" &&
