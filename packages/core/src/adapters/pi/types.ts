@@ -95,6 +95,12 @@ export interface PiHost {
   fallbackModels: readonly string[];
   readonly currentRunId: string;
   /**
+   * Switch the active model for subsequent prompts in this session. The model
+   * reference uses Codepunk's `provider/modelId` form and is resolved through
+   * the host model runtime before applying to the underlying agent session.
+   */
+  setModel(modelRef: string): Promise<void>;
+  /**
    * Replace the tool definitions appended after Codepunk's own tool surface.
    * Pi keeps a reference to the custom-tool array, so callers that then invoke
    * `session.reload()` get a rebuilt registry without reaching into Pi's

@@ -39,6 +39,7 @@ class FakeControlBackend {
     this.nextSession = 1;
     this.sessions = new Map();
     this.nextEvent = 1;
+    this.modelCalls = [];
   }
 
   async newSession(scopes) {
@@ -46,6 +47,10 @@ class FakeControlBackend {
     const writerLease = lease(sessionId, `run-${this.nextSession}`);
     this.sessions.set(sessionId, { scopes, writerLease });
     return { sessionId, writerLease };
+  }
+
+  async setModel(sessionId, modelRef) {
+    this.modelCalls.push({ sessionId, modelRef });
   }
 
   assertLease(request) {
@@ -379,6 +384,45 @@ test("ACP session/set_model updates the session model", async () => {
     sessionId: "acp-session-1",
     modelId: "magpie/auto/gpt-6.1-sol",
   });
+});
+
+test("ACP session/set_model forwards the model reference to the backend", async () => {
+  const backend = new FakeControlBackend();
+  const modelState = {
+    availableModels: [
+      { modelId: "magpie/auto/gpt-6.1-sol", name: "GPT-6.1 Sol" },
+      { modelId: "magpie/itok/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+    ],
+    currentModelId: "magpie/itok/deepseek-v4.1-flash",
+  };
+  const messages = await runAcp(
+    [
+      rpc(
+        "initialize",
+        {
+          protocolVersion: 2,
+          info: { name: "t3-code-provider-test", version: "0.0.0" },
+          capabilities: {},
+          clientCapabilities: {},
+          clientInfo: { name: "t3-code-provider-test", version: "0.0.0" },
+        },
+        1,
+      ),
+      rpc("session/new", { cwd: process.cwd(), mcpServers: [] }, 2),
+      rpc(
+        "session/set_model",
+        { sessionId: "acp-session-1", modelId: "magpie/auto/gpt-6.1-sol" },
+        3,
+      ),
+    ],
+    backend,
+    { loadModelState: async () => modelState },
+  );
+  const setModel = messages.find((message) => message.id === 3);
+  assert.equal(setModel.error, undefined);
+  assert.deepEqual(backend.modelCalls, [
+    { sessionId: "acp-session-1", modelRef: "magpie/auto/gpt-6.1-sol" },
+  ]);
 });
 
 test("ACP cancel interrupts a blocked prompt and reports cancellation", async () => {

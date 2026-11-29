@@ -281,7 +281,7 @@ export class AcpServer {
     }
     if (request.method === "session/set_model") {
       await setup;
-      this.handleSetModel(request);
+      await this.handleSetModel(request);
       return;
     }
     await this.handleControlRequest(request, setup);
@@ -447,27 +447,35 @@ export class AcpServer {
     }
   }
 
-  private handleSetModel(
+  private async handleSetModel(
     request: Extract<AcpWireRequest, { method: "session/set_model" }>,
-  ): void {
-    if (!this.initialized) {
-      this.writeError(request.id, 49001);
-      return;
+  ): Promise<void> {
+    try {
+      if (!this.initialized) {
+        throw new ControlScopeError("initialize must be called first");
+      }
+      const session = this.sessions.get(request.params.sessionId);
+      if (session === undefined) {
+        throw new ControlNotFoundError();
+      }
+      if (typeof this.backend.setModel === "function") {
+        await this.backend.setModel(
+          request.params.sessionId,
+          request.params.modelId,
+        );
+      }
+      session.modelId = request.params.modelId;
+      this.writeResponse({
+        jsonrpc: "2.0",
+        id: request.id,
+        result: {
+          sessionId: request.params.sessionId,
+          modelId: request.params.modelId,
+        },
+      });
+    } catch (error) {
+      this.writeError(request.id, this.errorCode(error));
     }
-    const session = this.sessions.get(request.params.sessionId);
-    if (session === undefined) {
-      this.writeError(request.id, 49005);
-      return;
-    }
-    session.modelId = request.params.modelId;
-    this.writeResponse({
-      jsonrpc: "2.0",
-      id: request.id,
-      result: {
-        sessionId: request.params.sessionId,
-        modelId: request.params.modelId,
-      },
-    });
   }
 
   private async handleControlRequest(

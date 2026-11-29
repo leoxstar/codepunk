@@ -837,6 +837,22 @@ export async function createPiHost(
       get currentRunId(): string {
         return currentRunId;
       },
+      async setModel(modelRef: string): Promise<void> {
+        if (session === null) {
+          throw new Error("agent session is not running");
+        }
+        const separator = modelRef.indexOf("/");
+        if (separator <= 0 || separator === modelRef.length - 1) {
+          throw new Error(`model reference must be provider/modelId: ${modelRef}`);
+        }
+        const providerId = modelRef.slice(0, separator);
+        const modelId = modelRef.slice(separator + 1);
+        const model = session.modelRuntime.getModel(providerId, modelId);
+        if (model === undefined) {
+          throw new Error(`model is not available: ${modelRef}`);
+        }
+        await session.setModel(model);
+      },
       replaceExtraTools,
       replaceExtraInstruction,
       replaceExtensionPaths,

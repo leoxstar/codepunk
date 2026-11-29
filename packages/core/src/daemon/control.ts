@@ -105,6 +105,7 @@ export interface ControlBackend {
     writerLease: DaemonWriterLease;
   }>;
   run(request: ControlRun): Promise<ControlRunResult>;
+  setModel?(sessionId: string, modelRef: string): Promise<void>;
   steer(request: ControlAction): Promise<DaemonControlResult>;
   stop(request: ControlAction): Promise<DaemonControlResult>;
   plan(request: ControlAction): Promise<DaemonControlResult>;
@@ -220,6 +221,16 @@ export class RuntimeControlBackend implements ControlBackend {
       leaseHeartbeat: null,
     });
     return { sessionId: runtime.session.sessionId, writerLease };
+  }
+
+  async setModel(sessionId: string, modelRef: string): Promise<void> {
+    const open = this.sessions.get(sessionId);
+    if (open === undefined) {
+      throw new ControlNotFoundError(
+        `control session ${sessionId} was not found`,
+      );
+    }
+    await open.runtime.host.setModel(modelRef);
   }
 
   async run(request: ControlRun): Promise<ControlRunResult> {
