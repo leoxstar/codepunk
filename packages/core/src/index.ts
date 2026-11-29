@@ -480,6 +480,7 @@ export {
   type ProjectContext,
   type ProjectPaths,
 } from "./platform/paths.ts";
+export { pathsHome } from "./runtime/helpers.ts";
 export {
   MemoryManager,
   MemoryStore,

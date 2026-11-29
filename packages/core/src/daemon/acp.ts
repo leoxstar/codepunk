@@ -17,9 +17,11 @@ import {
   type AcpPromptBlock,
   type AcpResponse,
   type AcpSessionNewResult,
+  type AcpSessionModelState,
   type AcpStandardInitializeResult,
   type AcpStandardPromptResult,
   type AcpStandardSessionResult,
+  type AcpStandardSessionWithModelsResult,
   type DaemonControlEvent,
   type DaemonScope,
   type DaemonWriterLease,
@@ -41,12 +43,14 @@ export interface AcpServerOptions {
   maxRequestBytes?: number;
   maxResponseBytes?: number;
   agentVersion?: string;
+  loadModelState?: () => Promise<AcpSessionModelState | null>;
 }
 
 interface AcpSessionState {
   sessionId: string;
   scopes: readonly DaemonScope[];
   writerLease: DaemonWriterLease;
+  modelId?: string;
 }
 
 interface AcpRunState {
@@ -98,6 +102,14 @@ type AcpWireRequest =
         sessionId: string;
         cwd?: string;
         mcpServers?: unknown[];
+      };
+    }
+  | {
+      id: string | number;
+      method: "session/set_model";
+      params: {
+        sessionId: string;
+        modelId: string;
       };
     }
   | {
@@ -182,6 +194,9 @@ export class AcpServer {
   private readonly maxRequestBytes: number;
   private readonly maxResponseBytes: number;
   private readonly agentVersion: string;
+  private readonly loadModelState:
+    | (() => Promise<AcpSessionModelState | null>)
+    | undefined;
   private readonly sessions = new Map<string, AcpSessionState>();
   private readonly activeRuns = new Map<string, AcpRunState>();
   private readonly tasks = new Set<Promise<void>>();
@@ -197,6 +212,7 @@ export class AcpServer {
     this.maxRequestBytes = options.maxRequestBytes ?? ACP_REQUEST_MAX_BYTES;
     this.maxResponseBytes = options.maxResponseBytes ?? ACP_RESPONSE_MAX_BYTES;
     this.agentVersion = options.agentVersion ?? CODEPUNK_VERSION;
+    this.loadModelState = options.loadModelState;
   }
 
   async run(): Promise<void> {
@@ -261,6 +277,11 @@ export class AcpServer {
       const handler = this.handleLoadSession(request, setup);
       this.setupTail = handler;
       await handler;
+      return;
+    }
+    if (request.method === "session/set_model") {
+      await setup;
+      this.handleSetModel(request);
       return;
     }
     await this.handleControlRequest(request, setup);
@@ -334,15 +355,20 @@ export class AcpServer {
         effectiveScopes,
         cwd === undefined ? undefined : { cwd },
       );
+      const modelState = await this.currentModelState();
       this.sessions.set(session.sessionId, {
         sessionId: session.sessionId,
         scopes: effectiveScopes,
         writerLease: session.writerLease,
+        ...(modelState?.currentModelId != null
+          ? { modelId: modelState.currentModelId }
+          : {}),
       });
       if (this.mode === "standard" && requestedScopes === undefined) {
-        const result: AcpStandardSessionResult = {
-          sessionId: session.sessionId,
-        };
+        const result: AcpStandardSessionResult | AcpStandardSessionWithModelsResult =
+          modelState === null
+            ? { sessionId: session.sessionId }
+            : { sessionId: session.sessionId, models: modelState };
         this.writeResponse({
           jsonrpc: "2.0",
           id: request.id,
@@ -408,6 +434,40 @@ export class AcpServer {
     } catch (error) {
       this.writeError(request.id, this.errorCode(error));
     }
+  }
+
+  private async currentModelState(): Promise<AcpSessionModelState | null> {
+    if (this.loadModelState === undefined) {
+      return null;
+    }
+    try {
+      return await this.loadModelState();
+    } catch {
+      return null;
+    }
+  }
+
+  private handleSetModel(
+    request: Extract<AcpWireRequest, { method: "session/set_model" }>,
+  ): void {
+    if (!this.initialized) {
+      this.writeError(request.id, 49001);
+      return;
+    }
+    const session = this.sessions.get(request.params.sessionId);
+    if (session === undefined) {
+      this.writeError(request.id, 49005);
+      return;
+    }
+    session.modelId = request.params.modelId;
+    this.writeResponse({
+      jsonrpc: "2.0",
+      id: request.id,
+      result: {
+        sessionId: request.params.sessionId,
+        modelId: request.params.modelId,
+      },
+    });
   }
 
   private async handleControlRequest(

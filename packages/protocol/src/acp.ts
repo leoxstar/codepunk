@@ -16,6 +16,7 @@ export const ACP_METHODS = [
   "initialize",
   "session/new",
   "session/load",
+  "session/set_model",
   "session/prompt",
   "session/cancel",
 ] as const;
@@ -205,6 +206,14 @@ export const AcpSessionCancelParamsSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const AcpSetModelParamsSchema = Type.Object(
+  {
+    sessionId: DaemonSessionIdSchema,
+    modelId: Type.String({ minLength: 1, maxLength: 256 }),
+  },
+  { additionalProperties: false },
+);
+
 const AcpRequestBase = {
   jsonrpc: Type.Literal("2.0"),
   id: IdSchema,
@@ -241,6 +250,15 @@ export const AcpSessionLoadRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const AcpSetModelRequestSchema = Type.Object(
+  {
+    ...AcpRequestBase,
+    method: Type.Literal("session/set_model"),
+    params: AcpSetModelParamsSchema,
+  },
+  { additionalProperties: false },
+);
+
 export const AcpSessionPromptRequestSchema = Type.Object(
   {
     ...AcpRequestBase,
@@ -264,6 +282,7 @@ export const AcpRequestSchema = Type.Union([
   AcpInitializeRequestSchema,
   AcpSessionNewRequestSchema,
   AcpSessionLoadRequestSchema,
+  AcpSetModelRequestSchema,
   AcpSessionPromptRequestSchema,
   AcpSessionCancelRequestSchema,
 ]);
@@ -335,6 +354,42 @@ export const AcpStandardSessionResultSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const AcpModelInfoSchema = Type.Object(
+  {
+    modelId: Type.String({ minLength: 1, maxLength: 256 }),
+    name: Type.String({ minLength: 1, maxLength: 256 }),
+    description: Type.Optional(Type.String({ maxLength: 1024 })),
+  },
+  { additionalProperties: false },
+);
+
+export const AcpSessionModelStateSchema = Type.Object(
+  {
+    availableModels: Type.Array(AcpModelInfoSchema, { maxItems: 256 }),
+    currentModelId: Type.Union([
+      Type.String({ minLength: 1, maxLength: 256 }),
+      Type.Null(),
+    ]),
+  },
+  { additionalProperties: false },
+);
+
+export const AcpStandardSessionWithModelsResultSchema = Type.Object(
+  {
+    sessionId: DaemonSessionIdSchema,
+    models: AcpSessionModelStateSchema,
+  },
+  { additionalProperties: false },
+);
+
+export const AcpSetModelResultSchema = Type.Object(
+  {
+    sessionId: DaemonSessionIdSchema,
+    modelId: Type.String({ minLength: 1, maxLength: 256 }),
+  },
+  { additionalProperties: false },
+);
+
 export const AcpControlResultSchema = Type.Object(
   {
     sessionId: DaemonSessionIdSchema,
@@ -362,6 +417,8 @@ export const AcpResultSchema = Type.Union([
   AcpStandardInitializeResultSchema,
   AcpSessionNewResultSchema,
   AcpStandardSessionResultSchema,
+  AcpStandardSessionWithModelsResultSchema,
+  AcpSetModelResultSchema,
   AcpControlResultSchema,
   AcpStandardPromptResultSchema,
 ]);
@@ -373,6 +430,11 @@ export type AcpStandardInitializeResult = Static<
 export type AcpSessionNewResult = Static<typeof AcpSessionNewResultSchema>;
 export type AcpStandardSessionResult = Static<
   typeof AcpStandardSessionResultSchema
+>;
+export type AcpModelInfo = Static<typeof AcpModelInfoSchema>;
+export type AcpSessionModelState = Static<typeof AcpSessionModelStateSchema>;
+export type AcpStandardSessionWithModelsResult = Static<
+  typeof AcpStandardSessionWithModelsResultSchema
 >;
 export type AcpControlResult = Static<typeof AcpControlResultSchema>;
 export type AcpStandardPromptResult = Static<

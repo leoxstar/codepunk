@@ -304,6 +304,83 @@ test("ACP accepts T3-style v2 initialize with tracing fields", async () => {
   assert.equal(created.result.sessionId, "acp-session-1");
 });
 
+test("ACP session/new advertises the model catalog and current model", async () => {
+  const modelState = {
+    availableModels: [
+      {
+        modelId: "magpie/auto/gpt-6.1-sol",
+        name: "GPT-6.1 Sol",
+        description: "magpie · 922K ctx",
+      },
+      {
+        modelId: "magpie/itok/deepseek-v4.1-flash",
+        name: "DeepSeek V4.1 Flash",
+        description: "magpie · 1049K ctx",
+      },
+    ],
+    currentModelId: "magpie/itok/deepseek-v4.1-flash",
+  };
+  const messages = await runAcp(
+    [
+      rpc(
+        "initialize",
+        {
+          protocolVersion: 2,
+          info: { name: "t3-code-provider-test", version: "0.0.0" },
+          capabilities: {},
+          clientCapabilities: {},
+          clientInfo: { name: "t3-code-provider-test", version: "0.0.0" },
+        },
+        1,
+      ),
+      rpc("session/new", { cwd: process.cwd(), mcpServers: [] }, 2),
+    ],
+    new FakeControlBackend(),
+    { loadModelState: async () => modelState },
+  );
+  const created = messages.find((message) => message.id === 2);
+  assert.equal(created.result.sessionId, "acp-session-1");
+  assert.deepEqual(created.result.models, modelState);
+});
+
+test("ACP session/set_model updates the session model", async () => {
+  const modelState = {
+    availableModels: [
+      { modelId: "magpie/auto/gpt-6.1-sol", name: "GPT-6.1 Sol" },
+      { modelId: "magpie/itok/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+    ],
+    currentModelId: "magpie/itok/deepseek-v4.1-flash",
+  };
+  const messages = await runAcp(
+    [
+      rpc(
+        "initialize",
+        {
+          protocolVersion: 2,
+          info: { name: "t3-code-provider-test", version: "0.0.0" },
+          capabilities: {},
+          clientCapabilities: {},
+          clientInfo: { name: "t3-code-provider-test", version: "0.0.0" },
+        },
+        1,
+      ),
+      rpc("session/new", { cwd: process.cwd(), mcpServers: [] }, 2),
+      rpc(
+        "session/set_model",
+        { sessionId: "acp-session-1", modelId: "magpie/auto/gpt-6.1-sol" },
+        3,
+      ),
+    ],
+    new FakeControlBackend(),
+    { loadModelState: async () => modelState },
+  );
+  const setModel = messages.find((message) => message.id === 3);
+  assert.deepEqual(setModel.result, {
+    sessionId: "acp-session-1",
+    modelId: "magpie/auto/gpt-6.1-sol",
+  });
+});
+
 test("ACP cancel interrupts a blocked prompt and reports cancellation", async () => {
   const backend = new BlockingBackend();
   const messages = await runAcp(
