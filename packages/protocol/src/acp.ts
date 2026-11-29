@@ -117,7 +117,12 @@ export const AcpInitializeParamsSchema = Type.Union([
   ),
   Type.Object(
     {
-      protocolVersion: Type.Optional(Type.Literal(ACP_PROTOCOL_VERSION)),
+      protocolVersion: Type.Optional(
+        Type.Union([
+          Type.Literal(ACP_PROTOCOL_VERSION),
+          Type.Literal(2),
+        ]),
+      ),
       clientCapabilities: Type.Optional(
         Type.Record(Type.String(), Type.Unknown()),
       ),

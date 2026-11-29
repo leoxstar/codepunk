@@ -183,6 +183,12 @@ errors; `49001` scope denied, `49002` writer conflict, `49003` approval
 mismatch, `49004` response limit, `49005` session missing, `49006` backend
 failure, and `49007` run cancelled.
 
+The server answers ACP v1 (`protocolVersion: 1`) but also accepts the
+negotiation request shape used by ACP v2 clients: `initialize` may carry
+`protocolVersion: 2` with `clientCapabilities`/`clientInfo`. The response
+stays v1-shaped (`protocolVersion: 1`, `agentCapabilities`, `agentInfo`), so
+clients can negotiate back to v1.
+
 `session/prompt` and `session/cancel` execute concurrently: cancel is not
 queued behind a blocked model call. A failed or cancelled prompt is always a
 JSON-RPC error after its control events; it is never reported as a successful

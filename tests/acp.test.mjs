@@ -266,6 +266,33 @@ test("ACP server handles initialize, new, prompt, and cancel", async () => {
   );
 });
 
+test("ACP accepts T3-style v2 initialize and creates a session", async () => {
+  const messages = await runAcp([
+    rpc(
+      "initialize",
+      {
+        protocolVersion: 2,
+        clientCapabilities: {
+          auth: { terminal: true },
+          elicitation: { url: {} },
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+        },
+        clientInfo: { name: "t3-code-provider-test", version: "0.0.0" },
+      },
+      1,
+    ),
+    rpc("session/new", { cwd: process.cwd(), mcpServers: [] }, 2),
+  ]);
+  const initialize = messages.find((message) => message.id === 1);
+  const created = messages.find((message) => message.id === 2);
+  assert.equal(initialize.result.protocolVersion, 1);
+  assert.equal(initialize.result.agentInfo.name, "codepunk");
+  assert.equal(typeof initialize.result.agentInfo.version, "string");
+  assert.ok(initialize.result.agentInfo.version.length > 0);
+  assert.equal(created.result.sessionId, "acp-session-1");
+});
+
 test("ACP cancel interrupts a blocked prompt and reports cancellation", async () => {
   const backend = new BlockingBackend();
   const messages = await runAcp(
