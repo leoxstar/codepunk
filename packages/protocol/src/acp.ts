@@ -136,6 +136,9 @@ export const AcpInitializeParamsSchema = Type.Union([
       capabilities: Type.Optional(
         Type.Record(Type.String(), Type.Unknown()),
       ),
+      session: Type.Optional(
+        Type.Record(Type.String(), Type.Unknown()),
+      ),
       clientCapabilities: Type.Optional(
         Type.Record(Type.String(), Type.Unknown()),
       ),
@@ -205,6 +208,10 @@ export const AcpSessionCancelParamsSchema = Type.Object(
 const AcpRequestBase = {
   jsonrpc: Type.Literal("2.0"),
   id: IdSchema,
+  // T3 Code injects distributed-tracing fields into every request.
+  traceId: Type.Optional(Type.String()),
+  spanId: Type.Optional(Type.String()),
+  sampled: Type.Optional(Type.Boolean()),
 };
 
 export const AcpInitializeRequestSchema = Type.Object(

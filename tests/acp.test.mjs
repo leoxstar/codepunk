@@ -266,9 +266,9 @@ test("ACP server handles initialize, new, prompt, and cancel", async () => {
   );
 });
 
-test("ACP accepts T3-style v2 initialize and creates a session", async () => {
-  const messages = await runAcp([
-    rpc(
+test("ACP accepts T3-style v2 initialize with tracing fields", async () => {
+  const initializeRequest = {
+    ...rpc(
       "initialize",
       {
         protocolVersion: 2,
@@ -287,6 +287,12 @@ test("ACP accepts T3-style v2 initialize and creates a session", async () => {
       },
       1,
     ),
+    traceId: "b6fa54b9982db9364450b09a08bec188",
+    spanId: "0a4c76ce9c6c5fe3",
+    sampled: true,
+  };
+  const messages = await runAcp([
+    initializeRequest,
     rpc("session/new", { cwd: process.cwd(), mcpServers: [] }, 2),
   ]);
   const initialize = messages.find((message) => message.id === 1);
