@@ -123,6 +123,19 @@ export const AcpInitializeParamsSchema = Type.Union([
           Type.Literal(2),
         ]),
       ),
+      info: Type.Optional(
+        Type.Object(
+          {
+            name: Type.String({ minLength: 1, maxLength: 128 }),
+            title: Type.Optional(Type.String({ maxLength: 256 })),
+            version: Type.Optional(Type.String({ maxLength: 128 })),
+          },
+          { additionalProperties: true },
+        ),
+      ),
+      capabilities: Type.Optional(
+        Type.Record(Type.String(), Type.Unknown()),
+      ),
       clientCapabilities: Type.Optional(
         Type.Record(Type.String(), Type.Unknown()),
       ),

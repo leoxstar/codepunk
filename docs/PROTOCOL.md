@@ -185,9 +185,10 @@ failure, and `49007` run cancelled.
 
 The server answers ACP v1 (`protocolVersion: 1`) but also accepts the
 negotiation request shape used by ACP v2 clients: `initialize` may carry
-`protocolVersion: 2` with `clientCapabilities`/`clientInfo`. The response
-stays v1-shaped (`protocolVersion: 1`, `agentCapabilities`, `agentInfo`), so
-clients can negotiate back to v1.
+`protocolVersion: 2` with `info`/`capabilities` (v2) or
+`clientCapabilities`/`clientInfo` (v1). The response stays v1-shaped
+(`protocolVersion: 1`, `agentCapabilities`, `agentInfo`), so clients can
+negotiate back to v1.
 
 `session/prompt` and `session/cancel` execute concurrently: cancel is not
 queued behind a blocked model call. A failed or cancelled prompt is always a

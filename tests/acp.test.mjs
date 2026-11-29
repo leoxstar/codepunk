@@ -272,6 +272,11 @@ test("ACP accepts T3-style v2 initialize and creates a session", async () => {
       "initialize",
       {
         protocolVersion: 2,
+        info: { name: "t3-code-provider-test", version: "0.0.0" },
+        capabilities: {
+          auth: { terminal: true },
+          elicitation: { url: {} },
+        },
         clientCapabilities: {
           auth: { terminal: true },
           elicitation: { url: {} },
