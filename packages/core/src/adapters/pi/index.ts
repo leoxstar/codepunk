@@ -843,7 +843,9 @@ export async function createPiHost(
         }
         const separator = modelRef.indexOf("/");
         if (separator <= 0 || separator === modelRef.length - 1) {
-          throw new Error(`model reference must be provider/modelId: ${modelRef}`);
+          throw new Error(
+            `model reference must be provider/modelId: ${modelRef}`,
+          );
         }
         const providerId = modelRef.slice(0, separator);
         const modelId = modelRef.slice(separator + 1);

@@ -166,43 +166,75 @@ The two-client acceptance test is `tests/daemon.test.mjs`.
 
 ## ACP v1
 
-`codepunk acp` is a newline-delimited JSON-RPC 2.0 endpoint on stdio. It wraps
-the same daemon v1 control operations without changing their scope or lease
-semantics. The supported methods are:
+`codepunk acp` is a newline-delimited JSON-RPC 2.0 endpoint on stdio. It serves
+two wire modes while keeping Codepunk's policy, sandbox, approval, and evidence
+gates intact:
 
-| Method           | Purpose                                                              |
-| ---------------- | -------------------------------------------------------------------- |
-| `initialize`     | select the client-declared scope set and read method-scope mapping   |
-| `session/new`    | create one runtime and return its writer lease                       |
-| `session/prompt` | run a prompt and stream `session/event` notifications                |
-| `session/cancel` | stop the active prompt; the prompt then fails with ACP error `49007` |
+1. **Scoped daemon-control mode** (`initialize` with explicit `scopes`): wraps
+   daemon v1 control operations with explicit writer leases and streams
+   `session/event` notifications.
+2. **Standard ACP mode** (`initialize` without `scopes`, used by hosts such as
+   Paseo, T3 Code, Zed, and JetBrains): exposes standard Agent Client Protocol
+   v1 negotiation, model/mode catalogs, live streaming `session/update`
+   notifications, and bidirectional `session/request_permission` human approval.
+
+The supported client-to-agent methods are:
+
+| Method              | Purpose                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `initialize`        | negotiate protocol v1/v2 or declare daemon-control scopes                            |
+| `session/new`       | create one runtime and advertise `models` / `modes` (or writer lease)                |
+| `session/load`      | reopen a persisted session, replay history updates, and return state                 |
+| `session/set_model` | switch the active live model (`provider/modelId`) for the session                    |
+| `session/set_mode`  | switch between `ask` and `plan` (`read-only` is startup-only; widening fails closed) |
+| `session/prompt`    | run a prompt and stream `session/update` or `session/event`                          |
+| `session/cancel`    | stop the active prompt and cancel pending permission prompts                         |
+
+In standard mode, the agent also initiates bidirectional
+`session/request_permission` JSON-RPC requests whenever Codepunk's
+`ApprovalBroker` requires human confirmation (for example sandboxed shell
+execution or gated writes). The bridge exposes `allow_once` (`scope: "once"`),
+`allow_session` (`scope: "session"`, in-process only), and `reject_once`
+(`deny`); untrusted persistent grants and unsandboxed shell escapes are never
+offered over ACP. Each permission request is bounded by its `ApprovalRequest`
+TTL (`ttl_ms` / `expires_at`); a timed-out, cancelled, malformed, errored, or
+disconnected permission prompt fails closed immediately.
+
+Live standard-mode `session/update` notifications emit standard ACP variants:
+`agent_message_chunk`, `user_message_chunk`, `agent_thought_chunk`,
+`tool_call`, `tool_call_update`, and `current_mode_update` (non-standard
+`status` updates are never emitted in standard mode; tool previews, inputs,
+outputs, and `error.data.details` pass through `redactOutputPreview`).
 
 Requests are limited to 64 KiB and responses to 1 MiB. JSON-RPC errors are
 ACP-only: `-32700`, `-32600`, `-32601`, `-32602`, and `-32603` for standard
 errors; `49001` scope denied, `49002` writer conflict, `49003` approval
 mismatch, `49004` response limit, `49005` session missing, `49006` backend
-failure, and `49007` run cancelled.
+failure, and `49007` run cancelled. Backend and policy failures include bounded
+diagnostic text in `error.data.details`.
 
 The server answers ACP v1 (`protocolVersion: 1`) but also accepts the
 negotiation request shape used by ACP v2 clients: `initialize` may carry
 `protocolVersion: 2` with `info`/`capabilities` (v2) or
 `clientCapabilities`/`clientInfo` (v1). The response stays v1-shaped
 (`protocolVersion: 1`, `agentCapabilities`, `agentInfo`), so clients can
-negotiate back to v1. Requests may also carry the optional tracing fields
-`traceId`, `spanId`, and `sampled` injected by clients such as T3 Code;
-these are accepted and ignored.
+negotiate back to v1. Requests may carry standard `_meta`, `messageId` (on
+`session/prompt`), and optional client tracing fields (`traceId`, `spanId`, and
+`sampled`, including on `session/cancel`). When `models` is advertised,
+`currentModelId` is normalized to a non-empty string for strict v1 clients.
 
 `session/prompt` and `session/cancel` execute concurrently: cancel is not
-queued behind a blocked model call. A failed or cancelled prompt is always a
-JSON-RPC error after its control events; it is never reported as a successful
-result. Pipelined setup is ordered, so a `session/new` completes before a later
-prompt or cancel resolves its session.
+queued behind a blocked model call or a pending permission request. A failed or
+cancelled prompt is always reported cleanly (`stopReason: "cancelled"` in
+standard mode, or JSON-RPC error `49007` in scoped mode; `49006` on backend
+failure). Pipelined setup is ordered, so a `session/new` completes before a
+later prompt or cancel resolves its session.
 
-ACP uses the normal runtime capability set (skills, MCP servers, and trusted
-plugins) subject to the same policy, sandbox, approval, and evidence gates. It
-is not a bare/headless reduced loadout. A second prompt on a session with an
-active run is refused as `49002`; it cannot replace the first run's cancel
-state.
+ACP uses the normal runtime capability set (interactive tool surface, skills,
+MCP servers, and trusted plugins) subject to the same policy, sandbox
+(`allowUnsandboxedShell: false`), approval, and evidence gates. It is not a
+bare/headless reduced loadout. A second prompt on a session with an active run
+is refused as `49002`; it cannot replace the first run's cancel state.
 
 The ACP acceptance and mutation tests are `tests/acp.test.mjs`.
 

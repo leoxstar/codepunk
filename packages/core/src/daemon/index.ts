@@ -3,6 +3,11 @@ export {
   DaemonClientError,
   type DaemonClientOptions,
 } from "./client.ts";
+export {
+  AcpApprovalChannel,
+  type AcpPermissionRequestOptions,
+  type AcpPermissionRequester,
+} from "./acp-approval.ts";
 export { AcpServer, type AcpServerOptions } from "./acp.ts";
 export {
   ControlApprovalError,

@@ -17,9 +17,38 @@ export const ACP_METHODS = [
   "session/new",
   "session/load",
   "session/set_model",
+  "session/set_mode",
   "session/prompt",
   "session/cancel",
 ] as const;
+
+export const ACP_MODE_IDS = ["ask", "plan", "read-only"] as const;
+
+export const AcpModeIdSchema = Type.Union([
+  Type.Literal("ask"),
+  Type.Literal("plan"),
+  Type.Literal("read-only"),
+]);
+
+export type AcpModeId = Static<typeof AcpModeIdSchema>;
+
+export const ACP_PERMISSION_OPTION_IDS = [
+  "allow_once",
+  "allow_session",
+  "reject_once",
+] as const;
+
+export const AcpPermissionOptionIdSchema = Type.Union([
+  Type.Literal("allow_once"),
+  Type.Literal("allow_session"),
+  Type.Literal("reject_once"),
+]);
+
+export type AcpPermissionOptionId = Static<typeof AcpPermissionOptionIdSchema>;
+
+const AcpMetaSchema = Type.Optional(
+  Type.Union([Type.Record(Type.String(), Type.Unknown()), Type.Null()]),
+);
 
 const IdSchema = Type.Union([
   Type.String({ minLength: 1, maxLength: 128 }),
@@ -97,10 +126,21 @@ export const AcpPromptEmbeddedResourceBlockSchema = Type.Object(
   { additionalProperties: true },
 );
 
+export const AcpPromptImageBlockSchema = Type.Object(
+  {
+    type: Type.Literal("image"),
+    data: Type.Optional(Type.String({ maxLength: 64_000 })),
+    mimeType: Type.Optional(Type.String({ maxLength: 256 })),
+    uri: Type.Optional(Type.String({ minLength: 1, maxLength: 2_048 })),
+  },
+  { additionalProperties: true },
+);
+
 export const AcpPromptBlockSchema = Type.Union([
   AcpPromptTextBlockSchema,
   AcpPromptResourceLinkBlockSchema,
   AcpPromptEmbeddedResourceBlockSchema,
+  AcpPromptImageBlockSchema,
 ]);
 
 export type AcpPromptBlock = Static<typeof AcpPromptBlockSchema>;
@@ -119,10 +159,7 @@ export const AcpInitializeParamsSchema = Type.Union([
   Type.Object(
     {
       protocolVersion: Type.Optional(
-        Type.Union([
-          Type.Literal(ACP_PROTOCOL_VERSION),
-          Type.Literal(2),
-        ]),
+        Type.Union([Type.Literal(ACP_PROTOCOL_VERSION), Type.Literal(2)]),
       ),
       info: Type.Optional(
         Type.Object(
@@ -134,12 +171,8 @@ export const AcpInitializeParamsSchema = Type.Union([
           { additionalProperties: true },
         ),
       ),
-      capabilities: Type.Optional(
-        Type.Record(Type.String(), Type.Unknown()),
-      ),
-      session: Type.Optional(
-        Type.Record(Type.String(), Type.Unknown()),
-      ),
+      capabilities: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+      session: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
       clientCapabilities: Type.Optional(
         Type.Record(Type.String(), Type.Unknown()),
       ),
@@ -153,6 +186,7 @@ export const AcpInitializeParamsSchema = Type.Union([
           { additionalProperties: true },
         ),
       ),
+      _meta: AcpMetaSchema,
     },
     { additionalProperties: false },
   ),
@@ -172,6 +206,7 @@ export const AcpSessionNewParamsSchema = Type.Union([
     {
       cwd: Type.Optional(Type.String({ minLength: 1, maxLength: 4_096 })),
       mcpServers: Type.Optional(Type.Array(Type.Unknown())),
+      _meta: AcpMetaSchema,
     },
     { additionalProperties: false },
   ),
@@ -182,6 +217,7 @@ export const AcpSessionLoadParamsSchema = Type.Object(
     sessionId: DaemonSessionIdSchema,
     cwd: Type.Optional(Type.String({ minLength: 1, maxLength: 4_096 })),
     mcpServers: Type.Optional(Type.Array(Type.Unknown())),
+    _meta: AcpMetaSchema,
   },
   { additionalProperties: false },
 );
@@ -189,11 +225,13 @@ export const AcpSessionLoadParamsSchema = Type.Object(
 export const AcpSessionPromptParamsSchema = Type.Object(
   {
     sessionId: DaemonSessionIdSchema,
+    messageId: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
     prompt: Type.Union([
       Type.String({ minLength: 1, maxLength: 32_000 }),
       Type.Array(AcpPromptBlockSchema, { minItems: 1, maxItems: 64 }),
     ]),
     reason: Type.Optional(ReasonSchema),
+    _meta: AcpMetaSchema,
   },
   { additionalProperties: false },
 );
@@ -202,6 +240,7 @@ export const AcpSessionCancelParamsSchema = Type.Object(
   {
     sessionId: DaemonSessionIdSchema,
     reason: Type.Optional(ReasonSchema),
+    _meta: AcpMetaSchema,
   },
   { additionalProperties: false },
 );
@@ -210,6 +249,16 @@ export const AcpSetModelParamsSchema = Type.Object(
   {
     sessionId: DaemonSessionIdSchema,
     modelId: Type.String({ minLength: 1, maxLength: 256 }),
+    _meta: AcpMetaSchema,
+  },
+  { additionalProperties: false },
+);
+
+export const AcpSetModeParamsSchema = Type.Object(
+  {
+    sessionId: DaemonSessionIdSchema,
+    modeId: AcpModeIdSchema,
+    _meta: AcpMetaSchema,
   },
   { additionalProperties: false },
 );
@@ -259,6 +308,15 @@ export const AcpSetModelRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const AcpSetModeRequestSchema = Type.Object(
+  {
+    ...AcpRequestBase,
+    method: Type.Literal("session/set_mode"),
+    params: AcpSetModeParamsSchema,
+  },
+  { additionalProperties: false },
+);
+
 export const AcpSessionPromptRequestSchema = Type.Object(
   {
     ...AcpRequestBase,
@@ -272,6 +330,9 @@ export const AcpSessionCancelRequestSchema = Type.Object(
   {
     jsonrpc: Type.Literal("2.0"),
     id: Type.Optional(IdSchema),
+    traceId: Type.Optional(Type.String()),
+    spanId: Type.Optional(Type.String()),
+    sampled: Type.Optional(Type.Boolean()),
     method: Type.Literal("session/cancel"),
     params: AcpSessionCancelParamsSchema,
   },
@@ -283,6 +344,7 @@ export const AcpRequestSchema = Type.Union([
   AcpSessionNewRequestSchema,
   AcpSessionLoadRequestSchema,
   AcpSetModelRequestSchema,
+  AcpSetModeRequestSchema,
   AcpSessionPromptRequestSchema,
   AcpSessionCancelRequestSchema,
 ]);
@@ -347,9 +409,19 @@ export const AcpSessionNewResultSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export const AcpStandardSessionResultSchema = Type.Object(
+export const AcpSessionModeInfoSchema = Type.Object(
   {
-    sessionId: DaemonSessionIdSchema,
+    id: AcpModeIdSchema,
+    name: Type.String({ minLength: 1, maxLength: 128 }),
+    description: Type.Optional(Type.String({ maxLength: 1024 })),
+  },
+  { additionalProperties: false },
+);
+
+export const AcpSessionModeStateSchema = Type.Object(
+  {
+    availableModes: Type.Array(AcpSessionModeInfoSchema, { maxItems: 32 }),
+    currentModeId: AcpModeIdSchema,
   },
   { additionalProperties: false },
 );
@@ -374,10 +446,20 @@ export const AcpSessionModelStateSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const AcpStandardSessionResultSchema = Type.Object(
+  {
+    sessionId: DaemonSessionIdSchema,
+    models: Type.Optional(AcpSessionModelStateSchema),
+    modes: Type.Optional(AcpSessionModeStateSchema),
+  },
+  { additionalProperties: false },
+);
+
 export const AcpStandardSessionWithModelsResultSchema = Type.Object(
   {
     sessionId: DaemonSessionIdSchema,
     models: AcpSessionModelStateSchema,
+    modes: Type.Optional(AcpSessionModeStateSchema),
   },
   { additionalProperties: false },
 );
@@ -386,6 +468,14 @@ export const AcpSetModelResultSchema = Type.Object(
   {
     sessionId: DaemonSessionIdSchema,
     modelId: Type.String({ minLength: 1, maxLength: 256 }),
+  },
+  { additionalProperties: false },
+);
+
+export const AcpSetModeResultSchema = Type.Object(
+  {
+    sessionId: DaemonSessionIdSchema,
+    modeId: AcpModeIdSchema,
   },
   { additionalProperties: false },
 );
@@ -419,6 +509,7 @@ export const AcpResultSchema = Type.Union([
   AcpStandardSessionResultSchema,
   AcpStandardSessionWithModelsResultSchema,
   AcpSetModelResultSchema,
+  AcpSetModeResultSchema,
   AcpControlResultSchema,
   AcpStandardPromptResultSchema,
 ]);
@@ -428,6 +519,8 @@ export type AcpStandardInitializeResult = Static<
   typeof AcpStandardInitializeResultSchema
 >;
 export type AcpSessionNewResult = Static<typeof AcpSessionNewResultSchema>;
+export type AcpSessionModeInfo = Static<typeof AcpSessionModeInfoSchema>;
+export type AcpSessionModeState = Static<typeof AcpSessionModeStateSchema>;
 export type AcpStandardSessionResult = Static<
   typeof AcpStandardSessionResultSchema
 >;
@@ -436,6 +529,7 @@ export type AcpSessionModelState = Static<typeof AcpSessionModelStateSchema>;
 export type AcpStandardSessionWithModelsResult = Static<
   typeof AcpStandardSessionWithModelsResultSchema
 >;
+export type AcpSetModeResult = Static<typeof AcpSetModeResultSchema>;
 export type AcpControlResult = Static<typeof AcpControlResultSchema>;
 export type AcpStandardPromptResult = Static<
   typeof AcpStandardPromptResultSchema
@@ -458,6 +552,7 @@ export const AcpErrorResponseSchema = Type.Object(
       {
         code: AcpErrorCodeSchema,
         message: Type.String({ minLength: 1, maxLength: 512 }),
+        data: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
       },
       { additionalProperties: false },
     ),
@@ -471,6 +566,126 @@ export const AcpResponseSchema = Type.Union([
 ]);
 
 export type AcpResponse = Static<typeof AcpResponseSchema>;
+
+export const AcpPermissionOptionKindSchema = Type.Union([
+  Type.Literal("allow_once"),
+  Type.Literal("allow_always"),
+  Type.Literal("reject_once"),
+  Type.Literal("reject_always"),
+]);
+
+export type AcpPermissionOptionKind = Static<
+  typeof AcpPermissionOptionKindSchema
+>;
+
+export const AcpPermissionOptionSchema = Type.Object(
+  {
+    optionId: AcpPermissionOptionIdSchema,
+    name: Type.String({ minLength: 1, maxLength: 256 }),
+    kind: AcpPermissionOptionKindSchema,
+  },
+  { additionalProperties: false },
+);
+
+export type AcpPermissionOption = Static<typeof AcpPermissionOptionSchema>;
+
+export const AcpToolCallLocationSchema = Type.Object(
+  {
+    path: Type.String({ minLength: 1, maxLength: 4_096 }),
+    line: Type.Optional(Type.Integer({ minimum: 0 })),
+  },
+  { additionalProperties: false },
+);
+
+export const AcpToolCallContentSchema = Type.Object(
+  {
+    type: Type.Literal("content"),
+    content: Type.Object(
+      {
+        type: Type.Literal("text"),
+        text: Type.String({ maxLength: 64_000 }),
+      },
+      { additionalProperties: false },
+    ),
+  },
+  { additionalProperties: false },
+);
+
+export const AcpToolCallKindSchema = Type.Union([
+  Type.Literal("read"),
+  Type.Literal("edit"),
+  Type.Literal("delete"),
+  Type.Literal("move"),
+  Type.Literal("search"),
+  Type.Literal("execute"),
+  Type.Literal("think"),
+  Type.Literal("fetch"),
+  Type.Literal("other"),
+]);
+
+export type AcpToolCallKind = Static<typeof AcpToolCallKindSchema>;
+
+export const AcpToolCallStatusSchema = Type.Union([
+  Type.Literal("pending"),
+  Type.Literal("in_progress"),
+  Type.Literal("completed"),
+  Type.Literal("failed"),
+]);
+
+export type AcpToolCallStatus = Static<typeof AcpToolCallStatusSchema>;
+
+export const AcpRequestPermissionRequestSchema = Type.Object(
+  {
+    jsonrpc: Type.Literal("2.0"),
+    id: IdSchema,
+    method: Type.Literal("session/request_permission"),
+    params: Type.Object(
+      {
+        sessionId: DaemonSessionIdSchema,
+        toolCall: Type.Object(
+          {
+            toolCallId: Type.String({ minLength: 1, maxLength: 256 }),
+            title: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+            kind: Type.Optional(AcpToolCallKindSchema),
+            status: Type.Optional(AcpToolCallStatusSchema),
+            rawInput: Type.Optional(Type.Unknown()),
+            locations: Type.Optional(Type.Array(AcpToolCallLocationSchema)),
+            content: Type.Optional(Type.Array(AcpToolCallContentSchema)),
+          },
+          { additionalProperties: false },
+        ),
+        options: Type.Array(AcpPermissionOptionSchema, {
+          minItems: 1,
+          maxItems: 16,
+        }),
+      },
+      { additionalProperties: false },
+    ),
+  },
+  { additionalProperties: false },
+);
+
+export type AcpRequestPermissionRequest = Static<
+  typeof AcpRequestPermissionRequestSchema
+>;
+
+export const AcpPermissionOutcomeSchema = Type.Union([
+  Type.Object(
+    {
+      outcome: Type.Literal("selected"),
+      optionId: Type.String({ minLength: 1, maxLength: 128 }),
+    },
+    { additionalProperties: true },
+  ),
+  Type.Object(
+    {
+      outcome: Type.Literal("cancelled"),
+    },
+    { additionalProperties: true },
+  ),
+]);
+
+export type AcpPermissionOutcome = Static<typeof AcpPermissionOutcomeSchema>;
 
 export const AcpEventNotificationSchema = Type.Object(
   {
@@ -487,6 +702,77 @@ export const AcpEventNotificationSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const AcpTextContentBlockSchema = Type.Object(
+  {
+    type: Type.Literal("text"),
+    text: Type.String({ maxLength: 64_000 }),
+  },
+  { additionalProperties: false },
+);
+
+export const AcpSessionUpdateSchema = Type.Union([
+  Type.Object(
+    {
+      sessionUpdate: Type.Literal("agent_message_chunk"),
+      messageId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+      content: AcpTextContentBlockSchema,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      sessionUpdate: Type.Literal("user_message_chunk"),
+      messageId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+      content: AcpTextContentBlockSchema,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      sessionUpdate: Type.Literal("agent_thought_chunk"),
+      messageId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+      content: AcpTextContentBlockSchema,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      sessionUpdate: Type.Literal("tool_call"),
+      toolCallId: Type.String({ minLength: 1, maxLength: 256 }),
+      title: Type.String({ minLength: 1, maxLength: 512 }),
+      kind: Type.Optional(AcpToolCallKindSchema),
+      status: Type.Optional(AcpToolCallStatusSchema),
+      rawInput: Type.Optional(Type.Unknown()),
+      locations: Type.Optional(Type.Array(AcpToolCallLocationSchema)),
+      content: Type.Optional(Type.Array(AcpToolCallContentSchema)),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      sessionUpdate: Type.Literal("tool_call_update"),
+      toolCallId: Type.String({ minLength: 1, maxLength: 256 }),
+      title: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+      kind: Type.Optional(AcpToolCallKindSchema),
+      status: Type.Optional(AcpToolCallStatusSchema),
+      rawInput: Type.Optional(Type.Unknown()),
+      rawOutput: Type.Optional(Type.Unknown()),
+      locations: Type.Optional(Type.Array(AcpToolCallLocationSchema)),
+      content: Type.Optional(Type.Array(AcpToolCallContentSchema)),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      sessionUpdate: Type.Literal("current_mode_update"),
+      currentModeId: AcpModeIdSchema,
+    },
+    { additionalProperties: false },
+  ),
+]);
+
+export type AcpSessionUpdate = Static<typeof AcpSessionUpdateSchema>;
+
 export const AcpSessionUpdateNotificationSchema = Type.Object(
   {
     jsonrpc: Type.Literal("2.0"),
@@ -494,29 +780,7 @@ export const AcpSessionUpdateNotificationSchema = Type.Object(
     params: Type.Object(
       {
         sessionId: DaemonSessionIdSchema,
-        update: Type.Union([
-          Type.Object(
-            {
-              sessionUpdate: Type.Literal("agent_message_chunk"),
-              content: Type.Object(
-                {
-                  type: Type.Literal("text"),
-                  text: Type.String({ maxLength: 64_000 }),
-                },
-                { additionalProperties: false },
-              ),
-            },
-            { additionalProperties: false },
-          ),
-          Type.Object(
-            {
-              sessionUpdate: Type.Literal("status"),
-              kind: Type.String({ minLength: 1, maxLength: 64 }),
-              reason: Type.Optional(Type.String({ maxLength: 2_000 })),
-            },
-            { additionalProperties: false },
-          ),
-        ]),
+        update: AcpSessionUpdateSchema,
       },
       { additionalProperties: false },
     ),

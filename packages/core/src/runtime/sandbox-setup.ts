@@ -68,6 +68,8 @@ export function initializeRuntimeSandbox(input: {
   let degradedUnsandboxedFallback = false;
   const canFallbackToHumanApprovedShell = (): boolean =>
     options.headless !== true &&
+    options.allowUnsandboxedShell !== false &&
+    options.bindMode !== "print" &&
     options.approvalChannel !== undefined &&
     options.approvalChannel !== null &&
     options.approvalChannel.isTTY === true &&

@@ -1,5 +1,8 @@
-import { AcpServer, RuntimeControlBackend, createRuntime } from "codepunk-core";
 import {
+  AcpApprovalChannel,
+  AcpServer,
+  RuntimeControlBackend,
+  createRuntime,
   findDeliveryRoot,
   listModelCatalog,
   loadConfig,
@@ -10,9 +13,13 @@ import { readCliVersion } from "../build-info.ts";
 
 export async function commandAcp(): Promise<number> {
   const agentVersion = await readCliVersion();
-  const loadModelState = async () => {
+  const loadModelState = async (requestedCwd?: string) => {
     try {
-      const project = await findDeliveryRoot(process.cwd());
+      const targetCwd =
+        requestedCwd !== undefined && requestedCwd.trim().length > 0
+          ? requestedCwd
+          : process.cwd();
+      const project = await findDeliveryRoot(targetCwd);
       const home = pathsHome(process.env);
       const paths = projectPaths(project, home);
       const { config } = await loadConfig(paths, process.env);
@@ -27,21 +34,33 @@ export async function commandAcp(): Promise<number> {
       if (availableModels.length === 0) {
         return null;
       }
+      const selectedValid =
+        catalog.selected !== null &&
+        availableModels.some((model) => model.modelId === catalog.selected);
       return {
         availableModels,
-        currentModelId: catalog.selected,
+        currentModelId: selectedValid
+          ? catalog.selected
+          : availableModels[0]!.modelId,
       };
     } catch {
       return null;
     }
   };
+  let server: AcpServer | null = null;
+  const approvalChannel = new AcpApprovalChannel((params, options) =>
+    server === null
+      ? Promise.resolve(null)
+      : server.requestPermission(params, options),
+  );
   const backend = new RuntimeControlBackend({
     cwd: process.cwd(),
     createRuntime: (input) =>
       createRuntime({
         cwd: input?.cwd ?? process.cwd(),
         environment: process.env,
-        headless: true,
+        headless: false,
+        approvalChannel,
         newSession: input?.sessionId === undefined,
         ...(input?.sessionId === undefined
           ? {}
@@ -51,7 +70,7 @@ export async function commandAcp(): Promise<number> {
         allowUnsandboxedShell: false,
       }),
   });
-  const server = new AcpServer({
+  server = new AcpServer({
     backend,
     input: process.stdin,
     output: process.stdout,

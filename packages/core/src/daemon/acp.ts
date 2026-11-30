@@ -7,6 +7,8 @@ import {
   ACP_REQUEST_MAX_BYTES,
   ACP_RESPONSE_MAX_BYTES,
   AcpNotificationSchema,
+  AcpPermissionOutcomeSchema,
+  AcpRequestPermissionRequestSchema,
   AcpRequestSchema,
   AcpResponseSchema,
   DAEMON_METHOD_SCOPES,
@@ -14,18 +16,25 @@ import {
   DAEMON_WRITE_LEASE_TTL_MS,
   validateSchema,
   type AcpInitializeResult,
+  type AcpModeId,
+  type AcpPermissionOutcome,
   type AcpPromptBlock,
+  type AcpRequestPermissionRequest,
   type AcpResponse,
-  type AcpSessionNewResult,
+  type AcpSessionModeState,
   type AcpSessionModelState,
+  type AcpSessionNewResult,
+  type AcpSessionUpdate,
   type AcpStandardInitializeResult,
   type AcpStandardPromptResult,
   type AcpStandardSessionResult,
-  type AcpStandardSessionWithModelsResult,
   type DaemonControlEvent,
   type DaemonScope,
   type DaemonWriterLease,
 } from "codepunk-protocol";
+import { redactOutputPreview } from "../artifacts/index.ts";
+import type { AcpPermissionRequestOptions } from "./acp-approval.ts";
+import { isRecord } from "./acp-stream.ts";
 import {
   ControlApprovalError,
   ControlNotFoundError,
@@ -43,7 +52,7 @@ export interface AcpServerOptions {
   maxRequestBytes?: number;
   maxResponseBytes?: number;
   agentVersion?: string;
-  loadModelState?: () => Promise<AcpSessionModelState | null>;
+  loadModelState?: (cwd?: string) => Promise<AcpSessionModelState | null>;
 }
 
 interface AcpSessionState {
@@ -114,6 +123,14 @@ type AcpWireRequest =
     }
   | {
       id: string | number;
+      method: "session/set_mode";
+      params: {
+        sessionId: string;
+        modeId: AcpModeId;
+      };
+    }
+  | {
+      id: string | number;
       method: "session/prompt";
       params: {
         sessionId: string;
@@ -135,10 +152,6 @@ const STANDARD_ACP_DEFAULT_SCOPES: readonly DaemonScope[] = [
   "sessions:read",
   "runs:write",
 ];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function requestId(value: unknown): string | number | null {
   if (!isRecord(value)) {
@@ -181,10 +194,26 @@ export function normalizeAcpPrompt(
           ? `\n${block.resource.text}`
           : "";
       parts.push(`[Resource: ${block.resource.uri}]${body}`);
+    } else if (block.type === "image") {
+      const descriptor = block.uri ?? block.mimeType ?? "attached image";
+      parts.push(`[Image: ${descriptor}]`);
     }
   }
   const joined = parts.join("\n\n").trim();
   return joined.length > 0 && joined.length <= 32_000 ? joined : null;
+}
+
+function errorDetails(error: unknown): string | undefined {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return redactOutputPreview(error.message.trim()).slice(0, 512);
+  }
+  return undefined;
+}
+
+interface PendingClientRequest {
+  sessionId: string;
+  timer: NodeJS.Timeout | null;
+  resolve: (outcome: AcpPermissionOutcome | null) => void;
 }
 
 export class AcpServer {
@@ -195,15 +224,20 @@ export class AcpServer {
   private readonly maxResponseBytes: number;
   private readonly agentVersion: string;
   private readonly loadModelState:
-    | (() => Promise<AcpSessionModelState | null>)
-    | undefined;
+    ((cwd?: string) => Promise<AcpSessionModelState | null>) | undefined;
   private readonly sessions = new Map<string, AcpSessionState>();
   private readonly activeRuns = new Map<string, AcpRunState>();
   private readonly tasks = new Set<Promise<void>>();
+  private readonly pendingClientRequests = new Map<
+    string,
+    PendingClientRequest
+  >();
+  private nextClientRequestId = 1;
   private setupTail: Promise<void> = Promise.resolve();
   private scopes: readonly DaemonScope[] = [];
   private mode: AcpWireMode = "scoped";
   private initialized = false;
+  private closed = false;
 
   constructor(options: AcpServerOptions) {
     this.backend = options.backend;
@@ -215,6 +249,58 @@ export class AcpServer {
     this.loadModelState = options.loadModelState;
   }
 
+  async requestPermission(
+    params: AcpRequestPermissionRequest["params"],
+    options: AcpPermissionRequestOptions = {},
+  ): Promise<AcpPermissionOutcome | null> {
+    if (this.closed || this.mode !== "standard") {
+      return null;
+    }
+    const id = `codepunk-perm-${this.nextClientRequestId++}`;
+    const request: AcpRequestPermissionRequest = {
+      jsonrpc: "2.0",
+      id,
+      method: "session/request_permission",
+      params,
+    };
+    const validation = validateSchema(
+      AcpRequestPermissionRequestSchema,
+      request,
+    );
+    if (!validation.ok) {
+      return null;
+    }
+    const encoded = `${JSON.stringify(request)}\n`;
+    if (Buffer.byteLength(encoded, "utf8") > this.maxResponseBytes) {
+      return null;
+    }
+    return new Promise<AcpPermissionOutcome | null>((resolve) => {
+      const timeoutMs = options.timeoutMs;
+      let timer: NodeJS.Timeout | null = null;
+      if (
+        timeoutMs !== undefined &&
+        Number.isFinite(timeoutMs) &&
+        timeoutMs > 0
+      ) {
+        timer = setTimeout(() => {
+          const pending = this.pendingClientRequests.get(id);
+          if (pending === undefined) {
+            return;
+          }
+          this.pendingClientRequests.delete(id);
+          pending.resolve(null);
+        }, timeoutMs);
+        timer.unref();
+      }
+      this.pendingClientRequests.set(id, {
+        sessionId: params.sessionId,
+        timer,
+        resolve,
+      });
+      this.output.write(encoded);
+    });
+  }
+
   async run(): Promise<void> {
     const reader = createInterface({ input: this.input });
     reader.on("line", (line) => {
@@ -223,6 +309,8 @@ export class AcpServer {
       void task.finally(() => this.tasks.delete(task));
     });
     await new Promise<void>((resolve) => reader.once("close", resolve));
+    this.closed = true;
+    this.cancelPendingClientRequests();
     try {
       while (this.tasks.size > 0) {
         await Promise.allSettled([...this.tasks]);
@@ -230,6 +318,51 @@ export class AcpServer {
     } finally {
       await this.backend.close?.();
     }
+  }
+
+  private cancelPendingClientRequests(sessionId?: string): void {
+    for (const [id, pending] of this.pendingClientRequests.entries()) {
+      if (sessionId !== undefined && pending.sessionId !== sessionId) {
+        continue;
+      }
+      if (pending.timer !== null) {
+        clearTimeout(pending.timer);
+      }
+      this.pendingClientRequests.delete(id);
+      pending.resolve(null);
+    }
+  }
+
+  private handleClientResponse(value: Record<string, unknown>): void {
+    const id = requestId(value);
+    if (id === null) {
+      return;
+    }
+    const key = String(id);
+    const pending = this.pendingClientRequests.get(key);
+    if (pending === undefined) {
+      return;
+    }
+    if (pending.timer !== null) {
+      clearTimeout(pending.timer);
+    }
+    this.pendingClientRequests.delete(key);
+    if ("error" in value && value["error"] !== undefined) {
+      pending.resolve(null);
+      return;
+    }
+    const result = value["result"];
+    if (!isRecord(result) || !("outcome" in result)) {
+      pending.resolve(null);
+      return;
+    }
+    const validated = validateSchema(
+      AcpPermissionOutcomeSchema,
+      result["outcome"],
+    );
+    pending.resolve(
+      validated.ok ? (validated.value as AcpPermissionOutcome) : null,
+    );
   }
 
   private async handleLine(line: string): Promise<void> {
@@ -245,6 +378,15 @@ export class AcpServer {
       value = JSON.parse(line) as unknown;
     } catch {
       this.writeError(null, -32700);
+      return;
+    }
+    if (
+      isRecord(value) &&
+      value["jsonrpc"] === "2.0" &&
+      !("method" in value) &&
+      ("result" in value || "error" in value)
+    ) {
+      this.handleClientResponse(value);
       return;
     }
     if (
@@ -282,6 +424,11 @@ export class AcpServer {
     if (request.method === "session/set_model") {
       await setup;
       await this.handleSetModel(request);
+      return;
+    }
+    if (request.method === "session/set_mode") {
+      await setup;
+      await this.handleSetMode(request);
       return;
     }
     await this.handleControlRequest(request, setup);
@@ -355,20 +502,22 @@ export class AcpServer {
         effectiveScopes,
         cwd === undefined ? undefined : { cwd },
       );
-      const modelState = await this.currentModelState();
+      const modelState = await this.currentModelState(cwd);
+      const modeState = this.currentModeState(session.sessionId);
       this.sessions.set(session.sessionId, {
         sessionId: session.sessionId,
         scopes: effectiveScopes,
         writerLease: session.writerLease,
-        ...(modelState?.currentModelId != null
+        ...(modelState !== null && modelState.currentModelId !== null
           ? { modelId: modelState.currentModelId }
           : {}),
       });
       if (this.mode === "standard" && requestedScopes === undefined) {
-        const result: AcpStandardSessionResult | AcpStandardSessionWithModelsResult =
-          modelState === null
-            ? { sessionId: session.sessionId }
-            : { sessionId: session.sessionId, models: modelState };
+        const result: AcpStandardSessionResult = {
+          sessionId: session.sessionId,
+          ...(modelState === null ? {} : { models: modelState }),
+          ...(modeState === null ? {} : { modes: modeState }),
+        };
         this.writeResponse({
           jsonrpc: "2.0",
           id: request.id,
@@ -386,7 +535,7 @@ export class AcpServer {
         } as AcpSessionNewResult,
       });
     } catch (error) {
-      this.writeError(request.id, this.errorCode(error));
+      this.writeError(request.id, this.errorCode(error), errorDetails(error));
     }
   }
 
@@ -423,8 +572,19 @@ export class AcpServer {
           writerLease: loaded.writerLease,
         });
       }
+      if (this.mode === "standard") {
+        const history =
+          this.backend.getHistoryUpdates?.(request.params.sessionId) ?? [];
+        for (const update of history) {
+          this.emitSessionUpdate(request.params.sessionId, update);
+        }
+      }
+      const modelState = await this.currentModelState(request.params.cwd);
+      const modeState = this.currentModeState(request.params.sessionId);
       const result: AcpStandardSessionResult = {
         sessionId: request.params.sessionId,
+        ...(modelState === null ? {} : { models: modelState }),
+        ...(modeState === null ? {} : { modes: modeState }),
       };
       this.writeResponse({
         jsonrpc: "2.0",
@@ -432,16 +592,37 @@ export class AcpServer {
         result,
       });
     } catch (error) {
-      this.writeError(request.id, this.errorCode(error));
+      this.writeError(request.id, this.errorCode(error), errorDetails(error));
     }
   }
 
-  private async currentModelState(): Promise<AcpSessionModelState | null> {
+  private async currentModelState(
+    cwd?: string,
+  ): Promise<AcpSessionModelState | null> {
     if (this.loadModelState === undefined) {
       return null;
     }
     try {
-      return await this.loadModelState();
+      const state = await this.loadModelState(cwd);
+      if (state === null || state.availableModels.length === 0) {
+        return null;
+      }
+      return {
+        availableModels: state.availableModels,
+        currentModelId:
+          state.currentModelId ?? state.availableModels[0]!.modelId,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private currentModeState(sessionId: string): AcpSessionModeState | null {
+    if (typeof this.backend.getModeState !== "function") {
+      return null;
+    }
+    try {
+      return this.backend.getModeState(sessionId);
     } catch {
       return null;
     }
@@ -474,7 +655,50 @@ export class AcpServer {
         },
       });
     } catch (error) {
-      this.writeError(request.id, this.errorCode(error));
+      this.writeError(request.id, this.errorCode(error), errorDetails(error));
+    }
+  }
+
+  private async handleSetMode(
+    request: Extract<AcpWireRequest, { method: "session/set_mode" }>,
+  ): Promise<void> {
+    try {
+      if (!this.initialized) {
+        throw new ControlScopeError("initialize must be called first");
+      }
+      const session = this.sessions.get(request.params.sessionId);
+      if (session === undefined) {
+        throw new ControlNotFoundError();
+      }
+      if (
+        !this.scopes.includes("runs:write") ||
+        !session.scopes.includes("runs:write")
+      ) {
+        throw new ControlScopeError();
+      }
+      const appliedModeId =
+        typeof this.backend.setMode === "function"
+          ? await this.backend.setMode(
+              request.params.sessionId,
+              request.params.modeId,
+            )
+          : request.params.modeId;
+      if (this.mode === "standard") {
+        this.emitSessionUpdate(request.params.sessionId, {
+          sessionUpdate: "current_mode_update",
+          currentModeId: appliedModeId,
+        });
+      }
+      this.writeResponse({
+        jsonrpc: "2.0",
+        id: request.id,
+        result: {
+          sessionId: request.params.sessionId,
+          modeId: appliedModeId,
+        },
+      });
+    } catch (error) {
+      this.writeError(request.id, this.errorCode(error), errorDetails(error));
     }
   }
 
@@ -512,7 +736,7 @@ export class AcpServer {
       await this.cancelRun(request, session);
     } catch (error) {
       if (request.id !== undefined) {
-        this.writeError(request.id, this.errorCode(error));
+        this.writeError(request.id, this.errorCode(error), errorDetails(error));
       }
     }
   }
@@ -543,6 +767,13 @@ export class AcpServer {
         prompt: normalizedPrompt,
         reason,
         writerLease: session.writerLease,
+        ...(this.mode === "standard"
+          ? {
+              onUpdate: (update: AcpSessionUpdate) => {
+                this.emitSessionUpdate(request.params.sessionId, update);
+              },
+            }
+          : {}),
       });
     } catch (error) {
       if (error instanceof ControlRunError) {
@@ -552,7 +783,7 @@ export class AcpServer {
         await run.cancelResponse;
         this.writeCancelledPrompt(request.id, request.params.sessionId);
       } else if (error instanceof ControlRunError) {
-        this.writeError(request.id, 49006);
+        this.writeError(request.id, 49006, errorDetails(error));
       } else {
         this.activeRuns.delete(request.params.sessionId);
         run.releaseCancel();
@@ -566,13 +797,16 @@ export class AcpServer {
     this.emitEvents(
       request.params.sessionId,
       result.events,
-      result.assistantText,
+      result.streamedAssistantText === true ? undefined : result.assistantText,
     );
     if (run.cancelRequested) {
       await run.cancelResponse;
       this.writeCancelledPrompt(request.id, request.params.sessionId);
     } else if (hasControlEvent(result.events, "control/error")) {
-      this.writeError(request.id, 49006);
+      const errorReason = result.events.find(
+        (event) => event.kind === "control/error",
+      )?.reason;
+      this.writeError(request.id, 49006, errorReason);
     } else if (hasControlEvent(result.events, "control/stopped")) {
       this.writeCancelledPrompt(request.id, request.params.sessionId);
     } else if (this.mode === "standard") {
@@ -629,6 +863,7 @@ export class AcpServer {
     session: AcpSessionState,
   ): Promise<void> {
     const reason = request.params.reason ?? "acp cancel";
+    this.cancelPendingClientRequests(request.params.sessionId);
     const run = this.activeRuns.get(request.params.sessionId);
     if (run !== undefined) {
       run.cancelRequested = true;
@@ -702,6 +937,20 @@ export class AcpServer {
     return 49006;
   }
 
+  private emitSessionUpdate(sessionId: string, update: AcpSessionUpdate): void {
+    const notification = {
+      jsonrpc: "2.0" as const,
+      method: "session/update" as const,
+      params: {
+        sessionId,
+        update,
+      },
+    };
+    if (validateSchema(AcpNotificationSchema, notification).ok) {
+      this.writeRaw(notification);
+    }
+  }
+
   private emitEvents(
     sessionId: string,
     events: readonly DaemonControlEvent[],
@@ -709,43 +958,13 @@ export class AcpServer {
   ): void {
     if (this.mode === "standard") {
       if (assistantText !== undefined && assistantText.length > 0) {
-        const chunkNotification = {
-          jsonrpc: "2.0" as const,
-          method: "session/update" as const,
-          params: {
-            sessionId,
-            update: {
-              sessionUpdate: "agent_message_chunk" as const,
-              content: {
-                type: "text" as const,
-                text: assistantText,
-              },
-            },
+        this.emitSessionUpdate(sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: assistantText,
           },
-        };
-        if (validateSchema(AcpNotificationSchema, chunkNotification).ok) {
-          this.writeRaw(chunkNotification);
-        }
-      }
-      for (const event of events) {
-        const notification = {
-          jsonrpc: "2.0" as const,
-          method: "session/update" as const,
-          params: {
-            sessionId,
-            update: {
-              sessionUpdate: "status" as const,
-              kind: event.kind,
-              ...(event.reason === undefined ? {} : { reason: event.reason }),
-            },
-          },
-        };
-        const validation = validateSchema(AcpNotificationSchema, notification);
-        if (!validation.ok) {
-          this.writeError(null, -32603);
-          continue;
-        }
-        this.writeRaw(notification);
+        });
       }
       return;
     }
@@ -773,7 +992,16 @@ export class AcpServer {
     this.writeRaw(response);
   }
 
-  private writeError(id: string | number | null, code: AcpErrorCode): void {
+  private writeError(
+    id: string | number | null,
+    code: AcpErrorCode,
+    details?: string,
+  ): void {
+    const trimmedDetails = details?.trim();
+    const redactedDetails =
+      trimmedDetails !== undefined && trimmedDetails.length > 0
+        ? redactOutputPreview(trimmedDetails).slice(0, 512)
+        : undefined;
     this.writeResponse({
       jsonrpc: "2.0",
       id,
@@ -781,6 +1009,9 @@ export class AcpServer {
         code,
         message:
           ACP_ERROR_MESSAGES[String(code) as keyof typeof ACP_ERROR_MESSAGES],
+        ...(redactedDetails !== undefined
+          ? { data: { details: redactedDetails } }
+          : {}),
       },
     });
   }

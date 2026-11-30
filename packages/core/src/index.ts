@@ -985,6 +985,7 @@ export {
   type ImageGenerationAdapter,
 } from "./product/images.ts";
 export {
+  AcpApprovalChannel,
   AcpServer,
   DaemonClient,
   DaemonClientError,
@@ -996,6 +997,8 @@ export {
   ControlWriteConflictError,
   RuntimeControlBackend,
   daemonSocketPath,
+  type AcpPermissionRequestOptions,
+  type AcpPermissionRequester,
   type AcpServerOptions,
   type DaemonClientOptions,
   type DaemonServerOptions,

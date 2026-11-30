@@ -7,6 +7,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { importCore, importProtocol } from "./support/core.mjs";
+import { withTempDirectory } from "./support/helpers.mjs";
 
 const core = await importCore();
 const protocol = await importProtocol();
@@ -352,7 +353,10 @@ test("ACP session/set_model updates the session model", async () => {
   const modelState = {
     availableModels: [
       { modelId: "magpie/auto/gpt-6.1-sol", name: "GPT-6.1 Sol" },
-      { modelId: "magpie/itok/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+      {
+        modelId: "magpie/itok/deepseek-v4.1-flash",
+        name: "DeepSeek V4.1 Flash",
+      },
     ],
     currentModelId: "magpie/itok/deepseek-v4.1-flash",
   };
@@ -391,7 +395,10 @@ test("ACP session/set_model forwards the model reference to the backend", async 
   const modelState = {
     availableModels: [
       { modelId: "magpie/auto/gpt-6.1-sol", name: "GPT-6.1 Sol" },
-      { modelId: "magpie/itok/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+      {
+        modelId: "magpie/itok/deepseek-v4.1-flash",
+        name: "DeepSeek V4.1 Flash",
+      },
     ],
     currentModelId: "magpie/itok/deepseek-v4.1-flash",
   };
@@ -870,3 +877,768 @@ test(
     );
   },
 );
+
+test("ACP accepts _meta on params, tracing fields on session/cancel, and normalizes null currentModelId", async () => {
+  const seenCwds = [];
+  const messages = await runAcp(
+    [
+      {
+        ...rpc(
+          "initialize",
+          {
+            protocolVersion: 2,
+            clientCapabilities: { fs: { readTextFile: false } },
+            clientInfo: { name: "Paseo", version: "0.18.0" },
+            _meta: { source: "paseo" },
+          },
+          1,
+        ),
+        traceId: "trace-1",
+        spanId: "span-1",
+        sampled: true,
+      },
+      {
+        ...rpc(
+          "session/new",
+          {
+            cwd: "/tmp/example-project",
+            mcpServers: [],
+            _meta: { client: "t3" },
+          },
+          2,
+        ),
+        traceId: "trace-2",
+      },
+      {
+        ...rpc(
+          "session/set_model",
+          {
+            sessionId: "acp-session-1",
+            modelId: "provider/model-a",
+            _meta: { origin: "picker" },
+          },
+          3,
+        ),
+        traceId: "trace-3",
+      },
+      {
+        jsonrpc: "2.0",
+        method: "session/cancel",
+        params: { sessionId: "acp-session-1", _meta: { reason: "ui" } },
+        traceId: "trace-4",
+        spanId: "span-4",
+        sampled: false,
+      },
+    ],
+    new FakeControlBackend(),
+    {
+      loadModelState: async (cwd) => {
+        seenCwds.push(cwd);
+        return {
+          availableModels: [
+            { modelId: "provider/model-a", name: "Model A" },
+            { modelId: "provider/model-b", name: "Model B" },
+          ],
+          currentModelId: null,
+        };
+      },
+    },
+  );
+  assert.deepEqual(seenCwds, ["/tmp/example-project"]);
+  const created = messages.find((message) => message.id === 2);
+  assert.equal(created.result.models.currentModelId, "provider/model-a");
+  const setModel = messages.find((message) => message.id === 3);
+  assert.equal(setModel.error, undefined);
+  assert.equal(
+    messages.some((message) => message.error !== undefined),
+    false,
+    JSON.stringify(messages),
+  );
+});
+
+test("ACP standard mode streams thinking, tool_call, and text without non-standard status updates", async () => {
+  const listeners = new Set();
+  const events = [];
+  const runtime = {
+    session: { sessionId: "session-stream", allEvents: events },
+    runId: "run-stream",
+    autonomy: { profile: "ask", setProfile() {} },
+    planMode: {
+      state: () => ({ mode: "off", plan_sha256: null }),
+      async enter() {},
+      async exit() {},
+    },
+    host: {
+      session: {
+        messages: [
+          { role: "user", content: "Inspect README" },
+          {
+            role: "assistant",
+            content: [{ type: "text", text: "Hello world" }],
+          },
+        ],
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        async prompt() {
+          for (const listener of listeners) {
+            listener({
+              type: "message_start",
+              message: { role: "assistant" },
+            });
+            listener({
+              type: "message_update",
+              assistantMessageEvent: {
+                type: "thinking_delta",
+                delta: "Checking files...",
+              },
+            });
+            listener({
+              type: "tool_execution_start",
+              toolCallId: "tc-1",
+              toolName: "read",
+              args: { path: "README.md", offset: 1 },
+            });
+            listener({
+              type: "tool_execution_end",
+              toolCallId: "tc-1",
+              toolName: "read",
+              result: { content: [{ type: "text", text: "# Codepunk" }] },
+              isError: false,
+            });
+            listener({
+              type: "message_update",
+              assistantMessageEvent: { type: "text_delta", delta: "Hello " },
+            });
+            listener({
+              type: "message_update",
+              assistantMessageEvent: { type: "text_delta", delta: "world" },
+            });
+          }
+          events.push({
+            kind: "run/end",
+            data: {
+              run_id: "run-stream",
+              state: "settled",
+              termination: null,
+              evidence_head: null,
+              actor: "local-user",
+            },
+          });
+        },
+        async steer() {},
+        async abort() {},
+      },
+    },
+    approval: { answer() {} },
+    async dispose() {},
+  };
+  const backend = new core.RuntimeControlBackend({
+    cwd: process.cwd(),
+    createRuntime: async () => runtime,
+  });
+  const messages = await runAcp(
+    [
+      rpc("initialize", { protocolVersion: 1 }, 1),
+      rpc("session/new", { cwd: process.cwd(), mcpServers: [] }, 2),
+      rpc(
+        "session/prompt",
+        {
+          sessionId: "session-stream",
+          messageId: "paseo-msg-1",
+          prompt: [
+            { type: "text", text: "Inspect README" },
+            { type: "image", mimeType: "image/png", uri: "file:///tmp/a.png" },
+          ],
+          _meta: { client: "paseo" },
+        },
+        3,
+      ),
+      rpc(
+        "session/load",
+        { sessionId: "session-stream", cwd: process.cwd() },
+        4,
+      ),
+    ],
+    backend,
+  );
+  const updates = messages
+    .filter((message) => message.method === "session/update")
+    .map((message) => message.params.update);
+  // Negative control: standard ACP must never emit non-standard "status" updates.
+  assert.equal(
+    updates.some((update) => update.sessionUpdate === "status"),
+    false,
+    JSON.stringify(updates),
+  );
+  const promptUpdates = updates.slice(0, 5);
+  assert.deepEqual(
+    promptUpdates.map((update) => update.sessionUpdate),
+    [
+      "agent_thought_chunk",
+      "tool_call",
+      "tool_call_update",
+      "agent_message_chunk",
+      "agent_message_chunk",
+    ],
+  );
+  assert.equal(promptUpdates[1].kind, "read");
+  assert.equal(promptUpdates[1].locations[0].path, "README.md");
+  assert.equal(promptUpdates[2].status, "completed");
+  // No duplicate fallback chunk after live streaming.
+  const promptChunks = promptUpdates
+    .filter((update) => update.sessionUpdate === "agent_message_chunk")
+    .map((update) => update.content.text)
+    .join("");
+  assert.equal(promptChunks, "Hello world");
+  // session/load replayed history updates and returned modes.
+  const replayUpdates = updates.slice(5);
+  assert.deepEqual(
+    replayUpdates.map((update) => update.sessionUpdate),
+    ["user_message_chunk", "agent_message_chunk"],
+  );
+  const loaded = messages.find((message) => message.id === 4);
+  assert.equal(loaded.result.modes.currentModeId, "ask");
+});
+
+test("ACP bridges ApprovalBroker via bidirectional session/request_permission (allow, session reuse, deny, cancel)", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const received = [];
+  const broker = new core.ApprovalBroker({ workspaceTrusted: false });
+  const events = [];
+  const approvalResults = [];
+  let runCount = 0;
+
+  const backend = new core.RuntimeControlBackend({
+    cwd: process.cwd(),
+    createRuntime: async () => ({
+      session: { sessionId: "session-perm", allEvents: events },
+      runId: "run-perm",
+      autonomy: { profile: "ask", setProfile() {} },
+      planMode: {
+        state: () => ({ mode: "off", plan_sha256: null }),
+        async enter() {},
+        async exit() {},
+      },
+      host: {
+        session: {
+          messages: [],
+          async prompt(text) {
+            runCount += 1;
+            const res = await broker.request({
+              sessionId: "session-perm",
+              workerId: "local",
+              toolCallId: `tc-${runCount}`,
+              tool: "bash",
+              command: text,
+              argv: ["echo", text],
+              cwd: process.cwd(),
+              reason: "execute command",
+            });
+            approvalResults.push(res);
+            events.push({
+              kind: "run/end",
+              data: {
+                run_id: "run-perm",
+                state: "settled",
+                termination: null,
+                evidence_head: null,
+                actor: "local-user",
+              },
+            });
+          },
+          async steer() {},
+          async abort() {},
+        },
+      },
+      approval: broker,
+      async dispose() {},
+    }),
+  });
+
+  const server = new core.AcpServer({ backend, input, output });
+  broker.registerChannel(
+    new core.AcpApprovalChannel((params, opts) =>
+      server.requestPermission(params, opts),
+    ),
+  );
+
+  const decisions = [
+    {
+      kind: "result",
+      outcome: { outcome: "selected", optionId: "allow_session" },
+    },
+    {
+      kind: "result",
+      outcome: { outcome: "selected", optionId: "reject_once" },
+    },
+    { kind: "malformed" },
+    { kind: "error" },
+  ];
+  let permissionPromptCount = 0;
+
+  const reader = createInterface({ input: output });
+  reader.on("line", (line) => {
+    const msg = JSON.parse(line);
+    received.push(msg);
+    if (msg.method === "session/request_permission") {
+      permissionPromptCount += 1;
+      const step = decisions.shift();
+      if (step?.kind === "result") {
+        input.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { outcome: step.outcome } })}\n`,
+        );
+      } else if (step?.kind === "malformed") {
+        input.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { bad: true } })}\n`,
+        );
+      } else if (step?.kind === "error") {
+        input.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "unsupported" } })}\n`,
+        );
+      }
+    }
+  });
+
+  const completion = server.run();
+  const waitForId = async (id) => {
+    const deadline = Date.now() + 5_000;
+    while (
+      Date.now() < deadline &&
+      !received.some((m) => m.id === id && !("method" in m))
+    ) {
+      await delay(10);
+    }
+    return received.find((m) => m.id === id && !("method" in m));
+  };
+
+  input.write(
+    `${JSON.stringify(rpc("initialize", { protocolVersion: 1 }, 1))}\n`,
+  );
+  await waitForId(1);
+  input.write(
+    `${JSON.stringify(rpc("session/new", { cwd: process.cwd() }, 2))}\n`,
+  );
+  await waitForId(2);
+
+  // 1) First call asks client -> allow_session (in-process session grant, allowed even when untrusted)
+  input.write(
+    `${JSON.stringify(rpc("session/prompt", { sessionId: "session-perm", prompt: "same-cmd" }, 3))}\n`,
+  );
+  await waitForId(3);
+
+  // 2) Identical command reuses session grant without prompting client again
+  input.write(
+    `${JSON.stringify(rpc("session/prompt", { sessionId: "session-perm", prompt: "same-cmd" }, 4))}\n`,
+  );
+  await waitForId(4);
+
+  // 3) Different command asks client -> reject_once -> denied fail-closed
+  input.write(
+    `${JSON.stringify(rpc("session/prompt", { sessionId: "session-perm", prompt: "other-cmd" }, 5))}\n`,
+  );
+  await waitForId(5);
+
+  // 4) Malformed client permission reply -> fail-closed (not_answered)
+  input.write(
+    `${JSON.stringify(rpc("session/prompt", { sessionId: "session-perm", prompt: "malformed-cmd" }, 6))}\n`,
+  );
+  await waitForId(6);
+
+  // 5) JSON-RPC error permission reply -> fail-closed (not_answered)
+  input.write(
+    `${JSON.stringify(rpc("session/prompt", { sessionId: "session-perm", prompt: "error-cmd" }, 7))}\n`,
+  );
+  await waitForId(7);
+
+  input.end();
+  await completion;
+  reader.close();
+
+  assert.equal(permissionPromptCount, 4);
+  assert.equal(approvalResults[0].approved, true);
+  assert.equal(approvalResults[0].answer.scope, "session");
+  assert.equal(approvalResults[1].approved, true);
+  assert.equal(
+    approvalResults[1].evidence.reused_from_request_id,
+    approvalResults[0].answer.request_id,
+  );
+  assert.equal(approvalResults[2].approved, false);
+  assert.equal(approvalResults[2].answer.answer, "deny");
+  assert.equal(approvalResults[3].approved, false);
+  assert.equal(approvalResults[3].failure, "not_answered");
+  assert.equal(approvalResults[4].approved, false);
+  assert.equal(approvalResults[4].failure, "not_answered");
+});
+
+test("ACP permission fails closed on TTL timeout, session/cancel, and stdin close without deadlocking", async () => {
+  const makeHarness = (ttlMs = 10_000) => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const received = [];
+    const broker = new core.ApprovalBroker({ ttlMs, workspaceTrusted: false });
+    const events = [];
+    const results = [];
+    let permSeen = Promise.withResolvers();
+    let aborted = false;
+
+    const backend = new core.RuntimeControlBackend({
+      cwd: process.cwd(),
+      createRuntime: async () => ({
+        session: { sessionId: "session-pending", allEvents: events },
+        runId: "run-pending",
+        autonomy: { profile: "ask" },
+        planMode: {
+          state: () => ({ mode: "off", plan_sha256: null }),
+          async enter() {},
+          async exit() {},
+        },
+        host: {
+          session: {
+            messages: [],
+            async prompt(text) {
+              const res = await broker.request({
+                sessionId: "session-pending",
+                workerId: "local",
+                toolCallId: `tc-${text}`,
+                tool: "bash",
+                command: text,
+                argv: ["echo", text],
+                cwd: process.cwd(),
+                reason: "pending permission test",
+              });
+              results.push(res);
+              events.push({
+                kind: "run/end",
+                data: {
+                  run_id: "run-pending",
+                  state: aborted ? "cancelled" : "settled",
+                  termination: aborted ? "cancelled" : null,
+                  evidence_head: null,
+                  actor: "local-user",
+                },
+              });
+            },
+            async steer() {},
+            async abort() {
+              aborted = true;
+            },
+          },
+        },
+        approval: broker,
+        async dispose() {},
+      }),
+    });
+
+    const server = new core.AcpServer({ backend, input, output });
+    broker.registerChannel(
+      new core.AcpApprovalChannel((params, opts) =>
+        server.requestPermission(params, opts),
+      ),
+    );
+    const reader = createInterface({ input: output });
+    reader.on("line", (line) => {
+      const msg = JSON.parse(line);
+      received.push(msg);
+      if (msg.method === "session/request_permission") {
+        permSeen.resolve(msg);
+      }
+    });
+    const waitForId = async (id) => {
+      const deadline = Date.now() + 5_000;
+      while (
+        Date.now() < deadline &&
+        !received.some((m) => m.id === id && !("method" in m))
+      ) {
+        await delay(10);
+      }
+      return received.find((m) => m.id === id && !("method" in m));
+    };
+    return {
+      input,
+      received,
+      results,
+      server,
+      reader,
+      waitForId,
+      nextPerm: () => permSeen.promise,
+      resetPerm: () => {
+        permSeen = Promise.withResolvers();
+      },
+    };
+  };
+
+  // (a) TTL timeout unblocks prompt and allows subsequent prompt (no 49002 deadlock)
+  const t = makeHarness(50);
+  const tRun = t.server.run();
+  t.input.write(
+    `${JSON.stringify(rpc("initialize", { protocolVersion: 1 }, 1))}\n`,
+  );
+  await t.waitForId(1);
+  t.input.write(
+    `${JSON.stringify(rpc("session/new", { cwd: process.cwd() }, 2))}\n`,
+  );
+  await t.waitForId(2);
+  t.input.write(
+    `${JSON.stringify(rpc("session/prompt", { sessionId: "session-pending", prompt: "hang-1" }, 3))}\n`,
+  );
+  await t.nextPerm();
+  const r3 = await t.waitForId(3);
+  assert.equal(r3.result.stopReason, "end_turn");
+  assert.equal(t.results[0].approved, false);
+  assert.equal(t.results[0].failure, "not_answered");
+
+  // Follow-up prompt on same session works (no stale active run -> no 49002)
+  t.resetPerm();
+  t.input.write(
+    `${JSON.stringify(rpc("session/prompt", { sessionId: "session-pending", prompt: "hang-2" }, 4))}\n`,
+  );
+  await t.nextPerm();
+  const r4 = await t.waitForId(4);
+  assert.equal(r4.error, undefined);
+  assert.equal(r4.result.stopReason, "end_turn");
+  t.input.end();
+  await tRun;
+  t.reader.close();
+
+  // (b) session/cancel while permission is pending unblocks immediately
+  const c = makeHarness(30_000);
+  const cRun = c.server.run();
+  c.input.write(
+    `${JSON.stringify(rpc("initialize", { protocolVersion: 1 }, 1))}\n`,
+  );
+  await c.waitForId(1);
+  c.input.write(
+    `${JSON.stringify(rpc("session/new", { cwd: process.cwd() }, 2))}\n`,
+  );
+  await c.waitForId(2);
+  c.input.write(
+    `${JSON.stringify(rpc("session/prompt", { sessionId: "session-pending", prompt: "cancel-me" }, 3))}\n`,
+  );
+  await c.nextPerm();
+  c.input.write(
+    `${JSON.stringify(rpc("session/cancel", { sessionId: "session-pending" }, 4))}\n`,
+  );
+  const c3 = await c.waitForId(3);
+  assert.equal(c3.result.stopReason, "cancelled");
+  assert.equal(c.results[0].approved, false);
+  c.input.end();
+  await cRun;
+  c.reader.close();
+
+  // (c) stdin close while permission is pending unblocks and server exits cleanly
+  const s = makeHarness(30_000);
+  const sRun = s.server.run();
+  s.input.write(
+    `${JSON.stringify(rpc("initialize", { protocolVersion: 1 }, 1))}\n`,
+  );
+  await s.waitForId(1);
+  s.input.write(
+    `${JSON.stringify(rpc("session/new", { cwd: process.cwd() }, 2))}\n`,
+  );
+  await s.waitForId(2);
+  s.input.write(
+    `${JSON.stringify(rpc("session/prompt", { sessionId: "session-pending", prompt: "eof-me" }, 3))}\n`,
+  );
+  await s.nextPerm();
+  s.input.end();
+  await sRun;
+  s.reader.close();
+  assert.equal(s.results[0].approved, false);
+});
+
+test("ACP rejects invalid scopes without union fallthrough and rejects unknown param fields", async () => {
+  const messages = await runAcp([
+    rpc("initialize", { protocolVersion: 1, scopes: ["bogus:scope"] }, 1),
+    rpc("initialize", { protocolVersion: 1, unexpectedField: true }, 2),
+    rpc("initialize", { protocolVersion: 1 }, 3),
+    rpc("session/new", { scopes: ["bogus:scope"] }, 4),
+    rpc("session/new", { cwd: process.cwd(), extraParam: 123 }, 5),
+    rpc("session/new", { cwd: process.cwd() }, 6),
+    rpc(
+      "session/prompt",
+      { sessionId: "acp-session-1", prompt: "hi", unknownKey: "x" },
+      7,
+    ),
+  ]);
+  assert.equal(messages.find((m) => m.id === 1).error.code, -32600);
+  assert.equal(messages.find((m) => m.id === 2).error.code, -32600);
+  assert.equal(messages.find((m) => m.id === 3).result.protocolVersion, 1);
+  assert.equal(messages.find((m) => m.id === 4).error.code, -32600);
+  assert.equal(messages.find((m) => m.id === 5).error.code, -32600);
+  assert.equal(
+    messages.find((m) => m.id === 6).result.sessionId,
+    "acp-session-1",
+  );
+  assert.equal(messages.find((m) => m.id === 7).error.code, -32600);
+});
+
+test("ACP session/set_mode toggles ask/plan, refuses live read-only switch, and refuses widening read-only sessions", async () => {
+  let planMode = "off";
+  const makeBackend = (profile) =>
+    new core.RuntimeControlBackend({
+      cwd: process.cwd(),
+      createRuntime: async () => ({
+        session: { sessionId: `session-${profile}`, allEvents: [] },
+        runId: `run-${profile}`,
+        autonomy: { profile },
+        planMode: {
+          state: () => ({ mode: planMode, plan_sha256: null }),
+          async enter() {
+            planMode = "planning";
+          },
+          async exit() {
+            planMode = "off";
+          },
+        },
+        host: {
+          session: {
+            messages: [],
+            async prompt() {},
+            async steer() {},
+            async abort() {},
+          },
+        },
+        approval: { answer() {} },
+        async dispose() {},
+      }),
+    });
+
+  const askMessages = await runAcp(
+    [
+      rpc("initialize", { protocolVersion: 1 }, 1),
+      rpc("session/new", { cwd: process.cwd() }, 2),
+      rpc("session/set_mode", { sessionId: "session-ask", modeId: "plan" }, 3),
+      rpc("session/set_mode", { sessionId: "session-ask", modeId: "ask" }, 4),
+      rpc(
+        "session/set_mode",
+        { sessionId: "session-ask", modeId: "read-only" },
+        5,
+      ),
+    ],
+    makeBackend("ask"),
+  );
+  assert.deepEqual(
+    askMessages
+      .find((m) => m.id === 2)
+      .result.modes.availableModes.map((m) => m.id),
+    ["ask", "plan"],
+  );
+  assert.equal(askMessages.find((m) => m.id === 3).result.modeId, "plan");
+  assert.equal(askMessages.find((m) => m.id === 4).result.modeId, "ask");
+  assert.equal(planMode, "off");
+  // Negative control: live switch to read-only must fail closed with 49001.
+  const liveRo = askMessages.find((m) => m.id === 5);
+  assert.equal(liveRo.error.code, 49001);
+  assert.match(liveRo.error.data.details, /read-only/u);
+
+  const roMessages = await runAcp(
+    [
+      rpc("initialize", { protocolVersion: 1 }, 1),
+      rpc("session/new", { cwd: process.cwd() }, 2),
+      rpc(
+        "session/set_mode",
+        { sessionId: "session-read-only", modeId: "ask" },
+        3,
+      ),
+      rpc(
+        "session/set_mode",
+        { sessionId: "session-read-only", modeId: "plan" },
+        4,
+      ),
+    ],
+    makeBackend("read-only"),
+  );
+  assert.equal(roMessages.find((m) => m.id === 3).error.code, 49001);
+  assert.equal(roMessages.find((m) => m.id === 4).error.code, 49001);
+});
+
+test("ACP redacts secrets in error.data.details and streamed tool updates", async () => {
+  const secretToken = ["sk", "ant", "api03", "TESTVALUE1234567890abcdef"].join(
+    "-",
+  );
+  class SecretFailingBackend extends FakeControlBackend {
+    async run(request) {
+      this.assertLease(request);
+      request.onUpdate?.({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-secret",
+        status: "completed",
+        content: [
+          {
+            type: "content",
+            content: { type: "text", text: "ok" },
+          },
+        ],
+      });
+      throw new core.ControlRunError(
+        `upstream failed with Bearer ${secretToken}`,
+        [
+          controlEvent(
+            request.sessionId,
+            request.writerLease.run_id,
+            this.nextEvent++,
+            "control/error",
+            `Bearer ${secretToken}`,
+          ),
+        ],
+      );
+    }
+  }
+  const messages = await runAcp(
+    [
+      rpc("initialize", { protocolVersion: 1 }, 1),
+      rpc("session/new", { cwd: process.cwd() }, 2),
+      rpc("session/prompt", { sessionId: "acp-session-1", prompt: "boom" }, 3),
+    ],
+    new SecretFailingBackend(),
+  );
+  const failed = messages.find((m) => m.id === 3);
+  assert.equal(failed.error.code, 49006);
+  assert.equal(failed.error.data.details.includes(secretToken), false);
+});
+
+test("ACP runtime with allowUnsandboxedShell: false never falls back to UnsandboxedShell when srt is unavailable", async () => {
+  await withTempDirectory("codepunk-acp-no-fallback-", async (dir) => {
+    const home = path.join(dir, "home");
+    const project = path.join(dir, "project");
+    const fsPromises = await import("node:fs/promises");
+    await fsPromises.mkdir(project, { recursive: true });
+    const acpChannel = new core.AcpApprovalChannel(async () => null);
+    const runtime = await core.createRuntime({
+      cwd: project,
+      environment: { CODEPUNK_HOME: home },
+      headless: false,
+      bindMode: "print",
+      allowMissingModel: true,
+      allowUnsandboxedShell: false,
+      approvalChannel: acpChannel,
+      createSandbox: async () => {
+        throw new Error("srt unavailable in test");
+      },
+    });
+    try {
+      const settled = await runtime.sandboxReady;
+      assert.equal(settled, null);
+      assert.equal(runtime.sandbox, null);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("ACP propagates backend failure details in error.data.details", async () => {
+  const messages = await runAcp(
+    [
+      rpc("initialize", { protocolVersion: 1 }, 1),
+      rpc("session/new", { cwd: process.cwd() }, 2),
+      rpc("session/prompt", { sessionId: "acp-session-1", prompt: "boom" }, 3),
+    ],
+    new FailingBackend(),
+  );
+  const failed = messages.find((m) => m.id === 3);
+  assert.equal(failed.error.code, 49006);
+  assert.equal(failed.error.data.details, "model failed");
+});

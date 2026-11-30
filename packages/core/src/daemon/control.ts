@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AcpModeId,
+  AcpSessionModeState,
+  AcpSessionUpdate,
   DaemonControlEvent,
   DaemonControlResult,
   DaemonScope,
@@ -8,6 +11,11 @@ import type {
 import { DAEMON_WRITE_LEASE_TTL_MS } from "codepunk-protocol";
 import type { CodepunkRuntime } from "../runtime/index.ts";
 import { GoalController } from "../session/goal.ts";
+import {
+  createPiToAcpUpdateBridge,
+  extractMessageText,
+  extractSessionHistoryUpdates,
+} from "./acp-stream.ts";
 
 export class ControlScopeError extends Error {
   readonly code = "control.scope_denied";
@@ -64,6 +72,7 @@ export interface ControlRun extends ControlLease {
   sessionId: string;
   prompt: string;
   reason: string;
+  onUpdate?: (update: AcpSessionUpdate) => void;
 }
 
 export interface ControlAction extends ControlLease {
@@ -86,6 +95,7 @@ export interface ControlSessionOpenOptions {
 
 export interface ControlRunResult extends DaemonControlResult {
   assistantText?: string;
+  streamedAssistantText?: boolean;
 }
 
 export interface ControlBackend {
@@ -106,6 +116,9 @@ export interface ControlBackend {
   }>;
   run(request: ControlRun): Promise<ControlRunResult>;
   setModel?(sessionId: string, modelRef: string): Promise<void>;
+  setMode?(sessionId: string, modeId: AcpModeId): Promise<AcpModeId>;
+  getModeState?(sessionId: string): AcpSessionModeState | null;
+  getHistoryUpdates?(sessionId: string): readonly AcpSessionUpdate[];
   steer(request: ControlAction): Promise<DaemonControlResult>;
   stop(request: ControlAction): Promise<DaemonControlResult>;
   plan(request: ControlAction): Promise<DaemonControlResult>;
@@ -128,22 +141,7 @@ function extractLatestAssistantText(messages: readonly unknown[]): string {
     if (candidate?.role !== "assistant") {
       continue;
     }
-    if (typeof candidate.content === "string") {
-      return candidate.content;
-    }
-    if (!Array.isArray(candidate.content)) {
-      return "";
-    }
-    return candidate.content
-      .filter(
-        (part): part is { type: "text"; text: string } =>
-          part !== null &&
-          typeof part === "object" &&
-          (part as { type?: unknown }).type === "text" &&
-          typeof (part as { text?: unknown }).text === "string",
-      )
-      .map((part) => part.text)
-      .join("");
+    return extractMessageText(candidate.content);
   }
   return "";
 }
@@ -233,6 +231,91 @@ export class RuntimeControlBackend implements ControlBackend {
     await open.runtime.host.setModel(modelRef);
   }
 
+  getModeState(sessionId: string): AcpSessionModeState | null {
+    const open = this.sessions.get(sessionId);
+    if (open === undefined) {
+      return null;
+    }
+    const profile = open.runtime.autonomy?.profile ?? "ask";
+    const planState = open.runtime.planMode?.state?.();
+    const currentModeId: AcpModeId =
+      profile === "read-only"
+        ? "read-only"
+        : planState?.mode === "planning"
+          ? "plan"
+          : "ask";
+    const availableModes: AcpSessionModeState["availableModes"] =
+      profile === "read-only"
+        ? [
+            {
+              id: "read-only",
+              name: "Read-only",
+              description: "Inspect and search only; edits and shell disabled",
+            },
+          ]
+        : [
+            {
+              id: "ask",
+              name: "Standard (Ask)",
+              description:
+                "Sandboxed coding with human approval for writes and shell commands",
+            },
+            {
+              id: "plan",
+              name: "Plan (Read-only)",
+              description:
+                "Read-only planning mode; edits and shell blocked until exiting plan mode",
+            },
+          ];
+    return {
+      availableModes,
+      currentModeId,
+    };
+  }
+
+  async setMode(sessionId: string, modeId: AcpModeId): Promise<AcpModeId> {
+    const open = this.open({ sessionId });
+    const profile = open.runtime.autonomy?.profile ?? "ask";
+    if (modeId === "plan") {
+      if (profile === "read-only") {
+        throw new ControlScopeError(
+          "cannot switch to plan mode from a read-only session",
+        );
+      }
+      await open.runtime.planMode.enter();
+      return "plan";
+    }
+    if (modeId === "ask") {
+      if (profile === "read-only") {
+        throw new ControlScopeError(
+          "cannot widen a read-only session to ask mode live",
+        );
+      }
+      await open.runtime.planMode.exit();
+      return "ask";
+    }
+    if (profile === "read-only") {
+      return "read-only";
+    }
+    throw new ControlScopeError(
+      "switching to read-only live is not supported; use plan mode or start a read-only session",
+    );
+  }
+
+  getHistoryUpdates(sessionId: string): readonly AcpSessionUpdate[] {
+    const open = this.sessions.get(sessionId);
+    if (open === undefined) {
+      return [];
+    }
+    const messages = (
+      open.runtime.host.session as { messages?: readonly unknown[] }
+    ).messages;
+    if (!Array.isArray(messages)) {
+      return [];
+    }
+    return extractSessionHistoryUpdates(messages);
+  }
+
   async run(request: ControlRun): Promise<ControlRunResult> {
     const open = this.open(request);
     this.assertLease(open, request.writerLease);
@@ -251,6 +334,19 @@ export class RuntimeControlBackend implements ControlBackend {
         request.reason,
       ),
     ];
+    const bridge =
+      request.onUpdate === undefined
+        ? null
+        : createPiToAcpUpdateBridge(request.onUpdate);
+    const sessionWithSubscribe = open.runtime.host.session as {
+      subscribe?: (listener: (event: unknown) => void) => () => void;
+    };
+    const unsubscribe =
+      bridge !== null && typeof sessionWithSubscribe.subscribe === "function"
+        ? sessionWithSubscribe.subscribe((event) => {
+            bridge.onEvent(event);
+          })
+        : null;
     let failure: string | null = null;
     try {
       const before = open.runtime.session.allEvents.length;
@@ -258,6 +354,8 @@ export class RuntimeControlBackend implements ControlBackend {
       failure = this.runFailure(open.runtime, before);
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
+    } finally {
+      unsubscribe?.();
     }
     if (failure !== null) {
       events.push(
@@ -286,6 +384,9 @@ export class RuntimeControlBackend implements ControlBackend {
     return {
       ...this.result(request, open.lease, events),
       ...(assistantText.length > 0 ? { assistantText } : {}),
+      ...(bridge !== null
+        ? { streamedAssistantText: bridge.sawAssistantText() }
+        : {}),
     };
   }
 
