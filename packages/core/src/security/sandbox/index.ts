@@ -14,6 +14,7 @@ import type { SandboxDescriptor } from "codepunk-protocol";
 import { NetworkGuard } from "../../foundation/network/index.ts";
 import { sha256Value } from "../../platform/hash.ts";
 import { normalizeAbsolute } from "../../platform/path.ts";
+import { sanitizeChildProcessEnv } from "../../platform/shell.ts";
 import { srtProfile } from "./profile.ts";
 import {
   DIRECT_EXECUTOR,
@@ -453,7 +454,7 @@ export class SrtSandbox implements ShellProvider {
     let cancelled = false;
     const child = spawn(argv[0]!, argv.slice(1), {
       cwd,
-      env: options.env ?? process.env,
+      env: sanitizeChildProcessEnv(options.env ?? process.env),
       stdio: ["ignore", "pipe", "pipe"],
       shell: useShell,
       windowsHide: true,
@@ -664,7 +665,7 @@ export class UnsandboxedShell implements ShellProvider {
     let cancelled = false;
     const child = spawn(argv[0]!, argv.slice(1), {
       cwd,
-      env: options.env ?? process.env,
+      env: sanitizeChildProcessEnv(options.env ?? process.env),
       stdio: ["ignore", "pipe", "pipe"],
       shell: useShell,
       windowsHide: true,

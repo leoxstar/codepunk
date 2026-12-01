@@ -507,7 +507,7 @@ async function main(): Promise<void> {
 
   delete process.env["CODEPUNK_HOME"];
   for (const key of Object.keys(process.env)) {
-    if (key.startsWith("CODEPUNK_")) {
+    if (key.startsWith("CODEPUNK_") || key.toLowerCase() === "osc7577_token") {
       delete process.env[key];
     }
   }

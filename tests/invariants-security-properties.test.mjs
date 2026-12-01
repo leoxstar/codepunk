@@ -37,6 +37,9 @@ const { loadHeadlessPolicy, loadPolicyFiles } = await importSource(
 const { readMcpConfig, writeMcpServer } = await importSource(
   "packages/core/src/capabilities/mcp/config-store.ts",
 );
+const { sanitizeChildProcessEnv } = await importSource(
+  "packages/core/src/platform/shell.ts",
+);
 
 const APPROVAL_RANK = { deny: 0, ask: 1, auto: 2, allow: 3 };
 const AUTONOMY_RANK = { "read-only": 0, ask: 1, scoped: 2 };
@@ -861,4 +864,33 @@ test("property: readMcpConfig and writeMcpServer reject cwd symlink escapes, cas
         err && err.name === "McpError" && err.code === "mcp.invalid_config",
     );
   });
+});
+
+test("property: sanitizeChildProcessEnv always strips OSC7577_TOKEN case-insensitively without mutating caller env", async () => {
+  await forAll(
+    { name: "child-env-osc7577-scrub", seed: 0x90909, runs: 80 },
+    (rng) => ({
+      tokenKey: rng.pick(["OSC7577_TOKEN", "osc7577_token", "Osc7577_Token"]),
+      tokenValue: `secret-${rng.int(1000, 999999)}`,
+      keepKey: rng.pick(["PATH", "HOME", "LANG", "NODE_ENV"]),
+      keepValue: `val-${rng.int(1, 999)}`,
+    }),
+    ({ tokenKey, tokenValue, keepKey, keepValue }) => {
+      const original = { [tokenKey]: tokenValue, [keepKey]: keepValue };
+      const cleaned = sanitizeChildProcessEnv(original);
+      assert.equal(
+        original[tokenKey],
+        tokenValue,
+        "caller env must not be mutated",
+      );
+      assert.equal(cleaned[keepKey], keepValue, "benign env var dropped");
+      for (const k of Object.keys(cleaned)) {
+        assert.notEqual(
+          k.toLowerCase(),
+          "osc7577_token",
+          `OSC7577 token leaked via ${k}`,
+        );
+      }
+    },
+  );
 });

@@ -5,6 +5,7 @@ import type { EvidenceRecord } from "codepunk-protocol";
 import { EvidenceLedger } from "../../foundation/evidence/index.ts";
 import { ensurePrivateDir } from "../../platform/fs.ts";
 import { createUlid, sha256Text } from "../../platform/hash.ts";
+import { sanitizeChildProcessEnv } from "../../platform/shell.ts";
 import type { ProjectPaths } from "../../platform/paths.ts";
 import { ClaimStaleError, ClaimStore } from "../workers/claims.ts";
 import {
@@ -696,7 +697,7 @@ export class BackgroundTaskManager {
     try {
       child = spawn(task.snapshot.command, task.snapshot.argv, {
         cwd: task.snapshot.cwd,
-        env: task.env,
+        env: sanitizeChildProcessEnv(task.env),
         detached: true,
         stdio: ["pipe", "pipe", "pipe"],
       });

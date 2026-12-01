@@ -12,6 +12,7 @@ import type {
   SandboxUnavailableError,
 } from "../../security/sandbox/index.ts";
 import { isInsidePath, normalizeAbsolute } from "../../platform/path.ts";
+import { sanitizeChildProcessEnv } from "../../platform/shell.ts";
 import { gitText } from "../delivery/git.ts";
 import {
   WorkerSandboxError,
@@ -96,7 +97,7 @@ export function spawnGuardedHost(
   const executable = options.argv[0]!;
   const child = spawn(executable, options.argv.slice(1), {
     cwd: options.cwd,
-    env: options.env ?? process.env,
+    env: sanitizeChildProcessEnv(options.env ?? process.env),
     detached: options.detached === true,
     stdio: [
       options.stdin === undefined && options.interactive !== true
