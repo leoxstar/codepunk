@@ -152,6 +152,15 @@ function validateValue(key: string, raw: TomlValue, spec: KeySpec): unknown {
     }
     return raw;
   }
+  if (spec.type === "boolean-or-null") {
+    if (raw === null || raw === "null") {
+      return null;
+    }
+    if (typeof raw !== "boolean") {
+      throw valueError(key, "a boolean or null");
+    }
+    return raw;
+  }
   if (spec.type === "integer-or-null") {
     if (raw === null || raw === "null") {
       return null;

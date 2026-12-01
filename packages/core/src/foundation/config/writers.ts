@@ -235,6 +235,30 @@ export async function writeUserTuiPreferences(
   if (update.widgets !== undefined) {
     tuiValues.set("widgets", update.widgets ? "true" : "false");
   }
+  if (update.noticeCacheMisses !== undefined) {
+    tuiValues.set(
+      "notice_cache_misses",
+      update.noticeCacheMisses ? "true" : "false",
+    );
+  }
+  if (update.noticeCacheWarming !== undefined) {
+    tuiValues.set(
+      "notice_cache_warming",
+      update.noticeCacheWarming ? "true" : "false",
+    );
+  }
+  if (update.noticeCompactionCosts !== undefined) {
+    tuiValues.set(
+      "notice_compaction_costs",
+      update.noticeCompactionCosts ? "true" : "false",
+    );
+  }
+  if (update.noticeReasoningDrops !== undefined) {
+    tuiValues.set(
+      "notice_reasoning_drops",
+      update.noticeReasoningDrops ? "true" : "false",
+    );
+  }
   const contextValues = new Map<string, string>();
   if (update.compaction !== undefined) {
     if (update.compaction !== "auto" && update.compaction !== "manual") {

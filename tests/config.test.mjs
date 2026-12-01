@@ -1904,3 +1904,44 @@ test("static KEY_SPECS stays in exact key parity with CodepunkConfigSchema and d
   }
   assert.deepEqual([...KEY_SPECS.keys()].sort(), schemaKeys.sort());
 });
+
+test("granular tui.notice_* keys inherit tui.cache_notices and persist independently", async () => {
+  await withTempDirectory("codepunk-notices-", async (root) => {
+    const projectRoot = path.join(root, "project");
+    const home = path.join(root, "home");
+    await fs.mkdir(projectRoot, { recursive: true });
+    await fs.mkdir(home, { recursive: true });
+    const paths = core.projectPaths(
+      { cwd: projectRoot, deliveryRoot: projectRoot, projectId: "notices" },
+      home,
+    );
+    await writeFile(
+      path.join(home, "config.toml"),
+      [
+        "[tui]",
+        "cache_notices = false",
+        "notice_reasoning_drops = true",
+        "",
+      ].join("\n"),
+    );
+    const loaded = await core.loadConfig(paths, {});
+    const settings = core.piSettings(loaded.config);
+    assert.deepEqual(settings.notices, {
+      cacheMisses: false,
+      cacheWarming: false,
+      compactionCosts: false,
+      reasoningDrops: true,
+    });
+    await core.writeUserTuiPreferences(paths, {
+      noticeCacheWarming: true,
+      noticeCompactionCosts: false,
+    });
+    const reloaded = await core.loadConfig(paths, {});
+    assert.deepEqual(core.piSettings(reloaded.config).notices, {
+      cacheMisses: false,
+      cacheWarming: true,
+      compactionCosts: false,
+      reasoningDrops: true,
+    });
+  });
+});

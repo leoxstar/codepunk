@@ -65,6 +65,104 @@ async function persistSetting(
   }
 }
 
+async function showNoticesMenu(
+  state: TuiState,
+  context: ExtensionContext,
+): Promise<void> {
+  const runtime = state.runtime;
+  if (runtime === null) {
+    return;
+  }
+  const items = [
+    {
+      label: "Cache misses",
+      configKey: "notice_cache_misses",
+      piKey: "cacheMisses",
+      prefKey: "noticeCacheMisses",
+    },
+    {
+      label: "Cache warming",
+      configKey: "notice_cache_warming",
+      piKey: "cacheWarming",
+      prefKey: "noticeCacheWarming",
+    },
+    {
+      label: "Compaction costs",
+      configKey: "notice_compaction_costs",
+      piKey: "compactionCosts",
+      prefKey: "noticeCompactionCosts",
+    },
+    {
+      label: "Reasoning drops",
+      configKey: "notice_reasoning_drops",
+      piKey: "reasoningDrops",
+      prefKey: "noticeReasoningDrops",
+    },
+  ] as const;
+
+  for (;;) {
+    const tui = runtime.config.tui;
+    const rows = [
+      ...items.map((item) => {
+        const enabled = tui[item.configKey] ?? tui.cache_notices;
+        return `${item.label.padEnd(18)} ${enabled ? "on" : "off"}`;
+      }),
+      "Back",
+    ];
+    const selected = await context.ui.select("Transcript notices", rows);
+    if (selected === undefined || selected === "Back") {
+      return;
+    }
+    const chosen = items.find((item) => selected.startsWith(item.label));
+    if (chosen === undefined) {
+      return;
+    }
+    const nextValue = !(tui[chosen.configKey] ?? tui.cache_notices);
+    tui[chosen.configKey] = nextValue;
+    runtime.host.services.settingsManager.setNotice(chosen.piKey, nextValue);
+    if (
+      await persistSetting(context, chosen.label, () =>
+        writeUserTuiPreferences(runtime.paths, {
+          [chosen.prefKey]: nextValue,
+        }),
+      )
+    ) {
+      context.ui.notify(
+        `${chosen.label} notices saved as ${nextValue ? "on" : "off"}.`,
+        "info",
+      );
+    }
+  }
+}
+
+async function chooseThinkingSetting(
+  state: TuiState,
+  context: ExtensionContext,
+): Promise<void> {
+  const runtime = state.runtime;
+  if (runtime === null) {
+    return;
+  }
+  const labels = THINKING_LEVELS.map(
+    (level) =>
+      `${level === runtime.config.model.thinking ? "\u2713" : " "} ${level}`,
+  );
+  const picked = await context.ui.select("Thinking level", labels);
+  if (picked === undefined) {
+    return;
+  }
+  const chosen = THINKING_LEVELS[labels.indexOf(picked)];
+  if (chosen === undefined) {
+    return;
+  }
+  runtime.config.model.thinking = chosen;
+  runtime.host.session.setThinkingLevel(chosen);
+  await persistSetting(context, "Thinking level", () =>
+    writeUserThinkingSelection(runtime.paths, chosen),
+  );
+  refreshStatus(state, context);
+}
+
 export async function showInteractiveSettingsMenu(
   state: TuiState,
   context: ExtensionContext,
@@ -80,6 +178,10 @@ export async function showInteractiveSettingsMenu(
     await showPermissionsMenu(state, context);
     return;
   }
+  if (trimmed === "notices" || trimmed === "notice") {
+    await showNoticesMenu(state, context);
+    return;
+  }
   for (;;) {
     const tui = runtime.config.tui;
     const rows = [
@@ -88,6 +190,7 @@ export async function showInteractiveSettingsMenu(
       `Theme            ${tui.theme}`,
       `Thinking level   ${runtime.config.model.thinking}`,
       `Hide thinking    ${tui.hide_thinking ? "on" : "off"}`,
+      "Notices",
       `Header           ${tui.header ? "on" : "off"}`,
       `Status bar       ${tui.status ? "on" : "off"}`,
       `Widgets          ${tui.widgets ? "on" : "off"}`,
@@ -112,22 +215,7 @@ export async function showInteractiveSettingsMenu(
       continue;
     }
     if (selected.startsWith("Thinking level")) {
-      const labels = THINKING_LEVELS.map(
-        (level) =>
-          `${level === runtime.config.model.thinking ? "\u2713" : " "} ${level}`,
-      );
-      const picked = await context.ui.select("Thinking level", labels);
-      if (picked !== undefined) {
-        const chosen = THINKING_LEVELS[labels.indexOf(picked)];
-        if (chosen !== undefined) {
-          runtime.config.model.thinking = chosen;
-          runtime.host.session.setThinkingLevel(chosen);
-          await persistSetting(context, "Thinking level", () =>
-            writeUserThinkingSelection(runtime.paths, chosen),
-          );
-          refreshStatus(state, context);
-        }
-      }
+      await chooseThinkingSetting(state, context);
       continue;
     }
     if (selected.startsWith("Hide thinking")) {
@@ -147,6 +235,10 @@ export async function showInteractiveSettingsMenu(
           "info",
         );
       }
+      continue;
+    }
+    if (selected === "Notices") {
+      await showNoticesMenu(state, context);
       continue;
     }
     if (selected.startsWith("Header")) {

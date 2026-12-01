@@ -89,6 +89,10 @@ export interface CodepunkConfig {
     quiet_startup: boolean | "header";
     hide_thinking: boolean;
     cache_notices: boolean;
+    notice_cache_misses: boolean | null;
+    notice_cache_warming: boolean | null;
+    notice_compaction_costs: boolean | null;
+    notice_reasoning_drops: boolean | null;
     images: boolean;
     truecolor: boolean;
     hyperlinks: boolean;
@@ -214,6 +218,10 @@ export interface TuiPreferencesUpdate {
   status?: boolean;
   widgets?: boolean;
   compaction?: CompactionMode;
+  noticeCacheMisses?: boolean;
+  noticeCacheWarming?: boolean;
+  noticeCompactionCosts?: boolean;
+  noticeReasoningDrops?: boolean;
 }
 
 export interface PermissionConfigUpdate {
@@ -291,6 +299,7 @@ export type KeyType =
   | "string"
   | "string-null"
   | "boolean"
+  | "boolean-or-null"
   | "number"
   | "integer"
   | "integer-or-null"
@@ -324,6 +333,10 @@ const KEY_SPEC_ENTRIES: readonly (readonly [string, KeySpec])[] = [
   ["tui.quiet_startup", { type: "boolean-or-header", scope: "any" }],
   ["tui.hide_thinking", { type: "boolean", scope: "any" }],
   ["tui.cache_notices", { type: "boolean", scope: "any" }],
+  ["tui.notice_cache_misses", { type: "boolean-or-null", scope: "any" }],
+  ["tui.notice_cache_warming", { type: "boolean-or-null", scope: "any" }],
+  ["tui.notice_compaction_costs", { type: "boolean-or-null", scope: "any" }],
+  ["tui.notice_reasoning_drops", { type: "boolean-or-null", scope: "any" }],
   ["tui.images", { type: "boolean", scope: "any" }],
   ["tui.truecolor", { type: "boolean", scope: "any" }],
   ["tui.hyperlinks", { type: "boolean", scope: "any" }],
@@ -464,6 +477,10 @@ export function defaultConfig(): CodepunkConfig {
       quiet_startup: true,
       hide_thinking: false,
       cache_notices: true,
+      notice_cache_misses: null,
+      notice_cache_warming: null,
+      notice_compaction_costs: null,
+      notice_reasoning_drops: null,
       images: true,
       truecolor: true,
       hyperlinks: true,

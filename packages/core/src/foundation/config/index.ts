@@ -373,10 +373,12 @@ export function piSettings(
     outputPad: config.tui.output_pad,
     hideThinkingBlock: config.tui.hide_thinking,
     notices: {
-      cacheMisses: config.tui.cache_notices,
-      cacheWarming: config.tui.cache_notices,
-      compactionCosts: config.tui.cache_notices,
-      reasoningDrops: config.tui.cache_notices,
+      cacheMisses: config.tui.notice_cache_misses ?? config.tui.cache_notices,
+      cacheWarming: config.tui.notice_cache_warming ?? config.tui.cache_notices,
+      compactionCosts:
+        config.tui.notice_compaction_costs ?? config.tui.cache_notices,
+      reasoningDrops:
+        config.tui.notice_reasoning_drops ?? config.tui.cache_notices,
     },
     terminal: {
       showImages: config.tui.images,
