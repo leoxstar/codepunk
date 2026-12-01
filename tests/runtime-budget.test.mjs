@@ -206,3 +206,233 @@ test(
     }
   },
 );
+
+function createAbortableFakeSandbox(
+  onExecEnter = () => {},
+  onAwaitReady = undefined,
+) {
+  const descriptor = {
+    backend: "srt",
+    version: "fake",
+    profile_sha256: `sha256:${"0".repeat(64)}`,
+  };
+  const sandbox = {
+    descriptor,
+    ...(onAwaitReady === undefined
+      ? {}
+      : {
+          awaitReady() {
+            onAwaitReady();
+            return Promise.resolve(sandbox);
+          },
+        }),
+    async execCommand(_command, _cwd, options = {}) {
+      onExecEnter();
+      return await new Promise((resolve) => {
+        const timer = setTimeout(
+          () =>
+            resolve({
+              output: "ok\n",
+              exitCode: 0,
+              cancelled: false,
+              timedOut: false,
+              executor: "srt",
+              descriptor,
+            }),
+          10_000,
+        );
+        const abort = () => {
+          clearTimeout(timer);
+          resolve({
+            output: "",
+            exitCode: null,
+            cancelled: true,
+            timedOut: false,
+            executor: "srt",
+            descriptor,
+          });
+        };
+        if (options.signal?.aborted === true) {
+          abort();
+          return;
+        }
+        options.signal?.addEventListener("abort", abort, { once: true });
+      });
+    },
+    async close() {},
+  };
+  return sandbox;
+}
+
+test("wall budget denial inside tool wrapper aborts without deadlocking", async () => {
+  const paths = await setup();
+  try {
+    let execEntered = false;
+    const sandbox = createAbortableFakeSandbox(
+      () => {
+        execEntered = true;
+      },
+      () => {
+        // Hold the JS thread past maxWallMs inside wrapToolDefinition before
+        // applyLoopAndBudgetGuards runs so budget.wall_ms triggers inside the
+        // tool wrapper before the macrotask wall timer can fire.
+        const until = performance.now() + 260;
+        while (performance.now() < until) {
+          // intentional synchronous spin
+        }
+      },
+    );
+    const store = await core.SessionStore.create({
+      rootDir: paths.home,
+      cwd: paths.project,
+      sessionId: "session-runtime-wall-pre-tool",
+      heartbeatMs: 60_000,
+    });
+    const host = await core.createPiHost({
+      cwd: paths.project,
+      workspaceRoot: paths.project,
+      deliveryRoot: paths.project,
+      codepunkHome: paths.home,
+      sessionId: store.sessionId,
+      runId: "run-runtime-wall-pre-tool",
+      writeSet: [paths.project],
+      mode: "interactive",
+      approvalMode: "allow",
+      approval: null,
+      ledger: paths.ledger,
+      sandbox,
+      sessionStore: store,
+      model: TEST_MODEL,
+      budget: { maxWallMs: 200 },
+    });
+    try {
+      await host.services.modelRuntime.setRuntimeApiKey("openai", "test-key");
+      let streamCalls = 0;
+      installScriptedStream(host.session, (index) => {
+        streamCalls += 1;
+        if (index === 0) {
+          return {
+            type: "toolCall",
+            id: "runtime-wall-pre-1",
+            name: "bash",
+            args: { command: "sleep 10" },
+          };
+        }
+        return { type: "text", text: "unexpected follow-up turn" };
+      });
+
+      await host.session.prompt("run after wall budget already elapsed");
+
+      assert.equal(execEntered, false);
+      assert.equal(streamCalls, 1);
+      const budgetEvents = store.allEvents.filter(
+        (event) => event.kind === "budget/exceeded",
+      );
+      assert.equal(budgetEvents.length, 1);
+      assert.equal(budgetEvents[0].data.limit_kind, "wall_ms");
+      assert.equal(budgetEvents[0].data.limit, 200);
+      assert.equal(budgetEvents[0].data.action, "abort_run");
+      const runEnd = store.allEvents.find((event) => event.kind === "run/end");
+      assert.ok(runEnd);
+      assert.equal(runEnd.data.state, "aborted");
+      const toolResult = host.session.messages.find(
+        (message) => message.role === "toolResult",
+      );
+      assert.ok(toolResult);
+      assert.match(
+        JSON.stringify(toolResult.content),
+        /denied: budget\.wall_ms/u,
+      );
+      const records = (await core.readEvidenceFile(paths.evidencePath)).records;
+      const denied = records.find(
+        (record) => record.tool_call_id === "runtime-wall-pre-1",
+      );
+      assert.ok(denied);
+      assert.equal(denied.decision, "deny");
+      assert.equal(denied.rule, "budget.wall_ms");
+      assert.equal(denied.budget_exceeded?.limit_kind, "wall_ms");
+    } finally {
+      await host.dispose();
+    }
+  } finally {
+    await fs.rm(paths.root, { recursive: true, force: true });
+  }
+});
+
+test("wall budget starts at prompt beginRun rather than host creation", async () => {
+  const paths = await setup();
+  try {
+    let execEntered = false;
+    const sandbox = createAbortableFakeSandbox(() => {
+      execEntered = true;
+    });
+    const store = await core.SessionStore.create({
+      rootDir: paths.home,
+      cwd: paths.project,
+      sessionId: "session-runtime-wall-idle",
+      heartbeatMs: 60_000,
+    });
+    const host = await core.createPiHost({
+      cwd: paths.project,
+      workspaceRoot: paths.project,
+      deliveryRoot: paths.project,
+      codepunkHome: paths.home,
+      sessionId: store.sessionId,
+      runId: "run-runtime-wall-idle",
+      writeSet: [paths.project],
+      mode: "interactive",
+      approvalMode: "allow",
+      approval: null,
+      ledger: paths.ledger,
+      sandbox,
+      sessionStore: store,
+      model: TEST_MODEL,
+      budget: { maxWallMs: 200 },
+    });
+    try {
+      await host.services.modelRuntime.setRuntimeApiKey("openai", "test-key");
+      // Idle longer than maxWallMs before submitting the prompt.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      installScriptedStream(host.session, (index) => {
+        if (index === 0) {
+          return {
+            type: "toolCall",
+            id: "runtime-wall-idle-1",
+            name: "bash",
+            args: { command: "sleep 10" },
+          };
+        }
+        return { type: "text", text: "done" };
+      });
+
+      const startedAt = performance.now();
+      await host.session.prompt("sleep after idle host startup");
+      const elapsed = performance.now() - startedAt;
+
+      assert.equal(execEntered, true);
+      assert.ok(
+        elapsed < 4_000,
+        `wall budget did not interrupt the command (${elapsed} ms)`,
+      );
+      const budgetEvents = store.allEvents.filter(
+        (event) => event.kind === "budget/exceeded",
+      );
+      assert.equal(budgetEvents.length, 1);
+      assert.equal(budgetEvents[0].data.limit_kind, "wall_ms");
+      assert.equal(budgetEvents[0].data.limit, 200);
+      assert.equal(budgetEvents[0].data.action, "abort_run");
+      const runEnd = store.allEvents.find((event) => event.kind === "run/end");
+      assert.ok(runEnd);
+      assert.equal(runEnd.data.state, "aborted");
+      const toolResult = host.session.messages.find(
+        (message) => message.role === "toolResult",
+      );
+      assert.ok(toolResult);
+      assert.match(JSON.stringify(toolResult.content), /Command aborted/u);
+    } finally {
+      await host.dispose();
+    }
+  } finally {
+    await fs.rm(paths.root, { recursive: true, force: true });
+  }
+});

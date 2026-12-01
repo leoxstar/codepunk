@@ -225,7 +225,10 @@ export async function recordDeniedToolCall(input: {
     outcome: "denied",
     reason: finalReason,
   });
-  return textResult(message);
+  const denied = textResult(message);
+  return budgetExceeded?.action === "abort_run"
+    ? { ...denied, terminate: true }
+    : denied;
 }
 
 export async function finalizeCompletedToolCall(input: {

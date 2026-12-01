@@ -31,6 +31,8 @@ export interface HostRunController {
   getRetryEventTail(): Promise<void>;
   getRetryEventFailure(): unknown;
   isBudgetExceeded(): boolean;
+  claimWallBudgetExceeded(): boolean;
+  abortForWallBudget(): void;
   syncInitialBudget(): void;
   budgetExceededMessage(): string;
   assertNoExtensionFailures(): void;
@@ -143,38 +145,76 @@ function formatBudgetExceededMessage(
   return `session budget exhausted (${limits.join(", ")}); start a new session to continue`;
 }
 
-function armRunWallTimer(input: {
-  maxWallMs: number;
+function scheduleSessionAbort(session: AgentSession | null): void {
+  if (session === null) {
+    return;
+  }
+  queueMicrotask(() => {
+    void session.abort().catch(() => undefined);
+  });
+}
+
+function createWallBudgetGuard(input: {
   getCurrentRunId: () => string;
-  isStopped: () => boolean;
-  markExceeded: () => void;
+  isRunEnded: () => boolean;
+  getSession: () => AgentSession | null;
   appendEvent: (
     kind: Parameters<SessionStore["append"]>[0],
     data: unknown,
   ) => Promise<void>;
-  abortSession: () => Promise<void>;
-}): NodeJS.Timeout {
-  const startedAt = performance.now();
-  const timer = setTimeout(() => {
-    if (input.isStopped()) {
+}) {
+  let timer: NodeJS.Timeout | undefined;
+  let exceeded = false;
+
+  const clear = (): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  const claimExceeded = (): boolean => {
+    if (input.isRunEnded() || exceeded) {
+      return false;
+    }
+    exceeded = true;
+    clear();
+    return true;
+  };
+
+  const abort = (): void => {
+    exceeded = true;
+    clear();
+    scheduleSessionAbort(input.getSession());
+  };
+
+  const arm = (startedAt: number, maxWallMs: number | undefined): void => {
+    exceeded = false;
+    clear();
+    if (maxWallMs === undefined) {
       return;
     }
-    input.markExceeded();
-    const used = Math.max(0, Math.round(performance.now() - startedAt));
-    void input
-      .appendEvent("budget/exceeded", {
-        run_id: input.getCurrentRunId(),
-        limit_kind: "wall_ms",
-        limit: input.maxWallMs,
-        used,
-        action: "abort_run",
-      })
-      .finally(() => {
-        void input.abortSession();
-      });
-  }, input.maxWallMs);
-  timer.unref();
-  return timer;
+    timer = setTimeout(() => {
+      if (!claimExceeded()) {
+        return;
+      }
+      const used = Math.max(0, Math.round(performance.now() - startedAt));
+      void input
+        .appendEvent("budget/exceeded", {
+          run_id: input.getCurrentRunId(),
+          limit_kind: "wall_ms",
+          limit: maxWallMs,
+          used,
+          action: "abort_run",
+        })
+        .finally(() => {
+          abort();
+        });
+    }, maxWallMs);
+    timer.unref();
+  };
+
+  return { arm, clear, claimExceeded, abort };
 }
 
 export function createHostRunController(input: {
@@ -236,9 +276,14 @@ export function createHostRunController(input: {
   let lastMemoryDigestSha: string | null = null;
   let lastRoutedModel: string | null = null;
   let lastDirectModel: string | null = null;
-  let wallTimer: NodeJS.Timeout | undefined;
-  let wallBudgetExceeded = false;
+  let beginRunPromise: Promise<void> | null = null;
   const extensionFailures: ExtensionError[] = [];
+  const wallGuard = createWallBudgetGuard({
+    getCurrentRunId: () => currentRunId,
+    isRunEnded: () => runEnded,
+    getSession: () => session,
+    appendEvent,
+  });
 
   const queueRetryEvent = (event: AgentSessionEvent): void => {
     if (event.type !== "auto_retry_start" && event.type !== "auto_retry_end") {
@@ -284,12 +329,7 @@ export function createHostRunController(input: {
         : Math.round(usedCostUsd * 1_000_000) / 1_000_000,
       action: "abort_run",
     });
-    const active = session;
-    if (active !== null) {
-      queueMicrotask(() => {
-        void active.abort().catch(() => undefined);
-      });
-    }
+    scheduleSessionAbort(session);
   };
 
   const syncSessionUsage = (): void => {
@@ -322,6 +362,9 @@ export function createHostRunController(input: {
 
   const beginRun = async (): Promise<void> => {
     assertNoExtensionFailures();
+    if (beginRunPromise !== null) {
+      return beginRunPromise;
+    }
     if (runEnded) {
       currentRunId = createUlid();
       runStarted = false;
@@ -335,34 +378,29 @@ export function createHostRunController(input: {
     if (runStarted) {
       return;
     }
-    lastAssistantStopReason = null;
-    beforeStopAttempt = 0;
-    beforeStopBlockedReason = null;
-    await options.onRunStart?.(currentRunId);
-    await appendEvent("run/start", {
-      run_id: currentRunId,
-      session_id: options.sessionId,
-    });
-    runStarted = true;
-    wallBudgetExceeded = false;
-    if (wallTimer !== undefined) {
-      clearTimeout(wallTimer);
-      wallTimer = undefined;
-    }
-    const maxWallMs = options.budget?.maxWallMs;
-    if (maxWallMs !== undefined) {
-      wallTimer = armRunWallTimer({
-        maxWallMs,
-        getCurrentRunId: () => currentRunId,
-        isStopped: () => runEnded || wallBudgetExceeded,
-        markExceeded: () => {
-          wallBudgetExceeded = true;
-        },
-        appendEvent,
-        abortSession: async () => {
-          await session?.abort().catch(() => undefined);
-        },
+    const pending = (async () => {
+      lastAssistantStopReason = null;
+      beforeStopAttempt = 0;
+      beforeStopBlockedReason = null;
+      await options.onRunStart?.(currentRunId);
+      await appendEvent("run/start", {
+        run_id: currentRunId,
+        session_id: options.sessionId,
       });
+      runStarted = true;
+      const startedAt = performance.now();
+      if (wrapOptions?.executionState !== undefined) {
+        wrapOptions.executionState.wallStartedAt = startedAt;
+      }
+      wallGuard.arm(startedAt, options.budget?.maxWallMs);
+    })();
+    beginRunPromise = pending;
+    try {
+      await pending;
+    } finally {
+      if (beginRunPromise === pending) {
+        beginRunPromise = null;
+      }
     }
   };
 
@@ -373,10 +411,7 @@ export function createHostRunController(input: {
     if (!runStarted || runEnded) {
       return;
     }
-    if (wallTimer !== undefined) {
-      clearTimeout(wallTimer);
-      wallTimer = undefined;
-    }
+    wallGuard.clear();
     await appendEvent("run/end", {
       run_id: currentRunId,
       state,
@@ -421,6 +456,8 @@ export function createHostRunController(input: {
     getRetryEventTail: () => retryEventTail,
     getRetryEventFailure: () => retryEventFailure,
     isBudgetExceeded: () => budgetExceeded,
+    claimWallBudgetExceeded: wallGuard.claimExceeded,
+    abortForWallBudget: wallGuard.abort,
     syncInitialBudget: () => {
       syncSessionUsage();
       budgetExceeded =

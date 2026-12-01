@@ -310,13 +310,20 @@ function buildHostWrapAndExtension(input: {
       });
     },
     onExecutionEvent: async (kind, data) => {
+      if (
+        kind === "budget/exceeded" &&
+        typeof data === "object" &&
+        data !== null &&
+        "limit_kind" in data &&
+        data.limit_kind === "wall_ms" &&
+        !lifecycle.claimWallBudgetExceeded()
+      ) {
+        return;
+      }
       await lifecycle.appendEvent(kind, data);
     },
-    onBudgetAbort: async () => {
-      await lifecycle
-        .getSession()
-        ?.abort()
-        .catch(() => undefined);
+    onBudgetAbort: () => {
+      lifecycle.abortForWallBudget();
     },
   };
   lifecycle.bindWrapOptions(wrapOptions);
