@@ -85,6 +85,7 @@ test("upgrade rolls back to the previous version when npm fails", async () => {
   );
   assert.equal(calls.length, 3);
   assert.equal(calls[0].args[0], "list");
+  assert.ok(calls[1].args.includes("--prefer-online"));
   assert.equal(calls[1].args.at(-1), "codepunk-cli@latest");
   assert.equal(calls[2].args.at(-1), "codepunk-cli@0.0.0");
 });

@@ -185,6 +185,7 @@ function invocation(
       ...globalArgs(prefix),
       "--no-audit",
       "--no-fund",
+      ...(verb === "upgrade" ? ["--prefer-online"] : []),
       `${CLI_PACKAGE_NAME}@${version ?? "latest"}`,
     ],
   };

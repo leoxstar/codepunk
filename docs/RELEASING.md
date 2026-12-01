@@ -113,7 +113,8 @@ registry visibility:
     exit 1
   fi
   pnpm --filter codepunk-cli publish --access public --no-git-checks
-  for attempt in $(seq 1 12); do
+  # npm's staged-publish pipeline can take 60-120s before packument metadata flips.
+  for attempt in $(seq 1 36); do
     if [ "$(npm view "codepunk-cli@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
       printf 'Confirmed codepunk-cli@%s on attempt %s\n' "$VERSION" "$attempt"
       exit 0
@@ -159,8 +160,10 @@ git ls-remote --tags origin "refs/tags/v$VERSION" | grep -q "refs/tags/v$VERSION
    survives intact.
 4. **Compatibility corpus**: capture `tests/fixtures/compat/<version>/` from
    the exact published `codepunk-cli@<version>` package in an isolated temporary
-   workspace using `scripts/collect-compat-0.1.0.mjs` (or successor collector)
-   and commit it on the next development commit (D81).
+   workspace using `node scripts/collect-compat.mjs --version "$VERSION"`, stage
+   all generated files including the gitignored project `.gitignore` with
+   `git add -f "tests/fixtures/compat/$VERSION"`, and commit on the next
+   development commit (D81).
 5. **Windows release smoke**: run real-machine installation, `--version`,
    `doctor`, upgrade, and uninstall checks on Windows 10 22H2 (build 19045+) or
    Windows 11 x64. Hosted `windows-latest` (Windows Server 2025) does not
