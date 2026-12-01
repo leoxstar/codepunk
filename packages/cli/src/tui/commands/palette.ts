@@ -3,14 +3,14 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { permissionProfileFor } from "codepunk-core";
-import { openInteractiveHelp } from "../chrome/help-action.ts";
+import { openInteractiveHelp } from "./help-action.ts";
 import {
   createCommandPalette,
   type CommandPaletteItem,
 } from "../components/command-palette.ts";
 import { defaultViewportHeight } from "../components/frame.ts";
 import { configureCommit } from "../format/commit.ts";
-import { cycleWorkMode } from "../format/mode-cycle.ts";
+import { cycleWorkMode } from "./mode-cycle.ts";
 import type { TuiState } from "../state.ts";
 import { runCopyAction } from "./copy.ts";
 import { executeCustomCommandAction } from "./custom-commands.ts";

@@ -9,7 +9,7 @@ import {
   physicalModel,
   selectedModel,
   evidenceCount,
-} from "../chrome/model.ts";
+} from "./runtime-model.ts";
 
 export function sessionSummary(runtime: CodepunkRuntime): string {
   const model = runtime.host.session.model;

@@ -5,7 +5,7 @@ import { permissionProfileFor, type CodepunkRuntime } from "codepunk-core";
 import type { PanelTheme } from "../components/frame.ts";
 import { trustDisplay } from "../format/trust.ts";
 import type { TuiState } from "../state.ts";
-import { currentShellStatus } from "./status.ts";
+import { currentShellStatus } from "../format/shell-status.ts";
 import { resolveLiveTheme } from "./statusline.ts";
 
 export function formatWelcomeLines(

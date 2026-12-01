@@ -11,7 +11,7 @@ import {
 } from "codepunk-core";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { BackgroundSubagent, TuiState } from "../state.ts";
-import { physicalModel } from "../chrome/model.ts";
+import { physicalModel } from "../format/runtime-model.ts";
 import {
   parseSubagentInvocation,
   profilePool,

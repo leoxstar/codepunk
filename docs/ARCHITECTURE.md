@@ -40,6 +40,24 @@ L4  runtime/        Engine orchestration, adapters, wrap, delivery, workers, bac
 Every internal import must satisfy `dstLayer <= srcLayer`, and zero circular
 dependencies (Tarjan SCCs) are permitted across core submodules.
 
+## CLI TUI internal layers
+
+`packages/cli/src/tui/` is organized into 5 layered directories enforced by
+`scripts/check-repo.mjs` (`cli.layer` and `cli.cycle` Tarjan SCC checks):
+
+```text
+T0  renderers/      Pure message/tool renderers (fan-out 0)
+    components/     Pure TUI components, panels, and frame primitives
+T1  approval/       Approval and question channels
+T2  format/         Read-only view models, formatters, and panel builders
+T3  chrome/         Header, footer, statusline, title, and widget chrome
+T4  commands/       Interactive slash commands and actions
+```
+
+Root orchestration modules (`extension.ts`, `setup.ts`, `events.ts`,
+`runtime.ts`, `state.ts`) wire the layers together; layer directories themselves
+must satisfy `dstLayer <= srcLayer` with zero inter-layer cycles.
+
 ## Ownership
 
 | Package             | Owns                                                                                                             | Must not own                                                     |

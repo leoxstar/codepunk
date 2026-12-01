@@ -151,7 +151,8 @@ function registerShortcuts(
       {
         description: "Cycle through recent models",
         handler: async (context) => {
-          const { cycleRecentModel } = await import("./format/model.ts");
+          const { cycleRecentModel } =
+            await import("./commands/model-actions.ts");
           await cycleRecentModel(state, context);
         },
       },
@@ -178,7 +179,7 @@ function registerShortcuts(
   pi.registerShortcut("alt+m" as Parameters<typeof pi.registerShortcut>[0], {
     description: "Cycle work mode (plan/standard/auto/auto-approve)",
     handler: async (context) => {
-      const { cycleWorkMode } = await import("./format/mode-cycle.ts");
+      const { cycleWorkMode } = await import("./commands/mode-cycle.ts");
       await cycleWorkMode(state, context);
     },
   });
@@ -225,7 +226,7 @@ function registerShortcuts(
   pi.registerShortcut("f1" as Parameters<typeof pi.registerShortcut>[0], {
     description: "Open searchable command help",
     handler: async (context) => {
-      const { openInteractiveHelp } = await import("./chrome/help-action.ts");
+      const { openInteractiveHelp } = await import("./commands/help-action.ts");
       await openInteractiveHelp(state, context);
     },
   });

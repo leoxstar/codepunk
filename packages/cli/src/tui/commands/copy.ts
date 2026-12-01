@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getNativeClipboard } from "@earendil-works/pi-tui";
 import type { CodepunkRuntime } from "codepunk-core";
 import { commandContext } from "../command-context.ts";
 import { defineCommand, type TuiCommand } from "../define-command.ts";
@@ -193,8 +194,25 @@ export async function runCopyAction(
     );
     return;
   }
-  const copied = copyTextToClipboard(extracted);
-  if (!copied.ok) {
+  const isRemoteSsh = Boolean(
+    process.env["SSH_TTY"] || process.env["SSH_CONNECTION"],
+  );
+  let copiedOk = false;
+  if (!isRemoteSsh) {
+    const native = getNativeClipboard();
+    if (native?.setText !== undefined) {
+      try {
+        await native.setText(extracted);
+        copiedOk = true;
+      } catch {
+        copiedOk = false;
+      }
+    }
+  }
+  if (!copiedOk) {
+    copiedOk = copyTextToClipboard(extracted).ok;
+  }
+  if (!copiedOk) {
     context.ui.notify(
       "Clipboard unavailable (install pbcopy/wl-copy/xclip or use an OSC 52 terminal).",
       "error",

@@ -15,8 +15,11 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { TuiState } from "../state.ts";
-import { setupChrome } from "../chrome/setup.ts";
-import { modelOnboardingMessage, physicalModel } from "../chrome/model.ts";
+import { setupChrome } from "../setup.ts";
+import {
+  modelOnboardingMessage,
+  physicalModel,
+} from "../format/runtime-model.ts";
 
 export function modelLabel(model: {
   provider: string;
@@ -482,4 +485,4 @@ export async function toggleFavorite(
     );
   }
 }
-export { notify } from "./notify.ts";
+export { notify } from "../format/notify.ts";

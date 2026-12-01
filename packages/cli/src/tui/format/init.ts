@@ -1,6 +1,6 @@
 import type { CodepunkRuntime } from "codepunk-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { modelOnboardingMessage, physicalModel } from "../chrome/model.ts";
+import { modelOnboardingMessage, physicalModel } from "./runtime-model.ts";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { PI_INSTRUCTION_FILE_NAMES } from "codepunk-core";

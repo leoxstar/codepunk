@@ -5,12 +5,21 @@ import {
   type CodepunkRuntime,
 } from "codepunk-core";
 import { renderStatusline } from "../../statusline.ts";
-import type { PanelColor, PanelTheme } from "../components/frame.ts";
+import {
+  formatContextBar,
+  type PanelColor,
+  type PanelTheme,
+} from "../components/frame.ts";
+export { formatContextBar };
 import { budgetSnapshot, formatBudgetStatus } from "../format/status.ts";
 import { trustDisplay } from "../format/trust.ts";
 import type { TuiState } from "../state.ts";
-import { evidenceCount, physicalModel, selectedModel } from "./model.ts";
-import { currentShellStatus } from "./status.ts";
+import {
+  evidenceCount,
+  physicalModel,
+  selectedModel,
+} from "../format/runtime-model.ts";
+import { currentShellStatus } from "../format/shell-status.ts";
 
 export interface StatusRenderOptions {
   readonly theme?: PanelTheme | undefined;
@@ -164,12 +173,6 @@ export function renderHeader(
     parts.push(paint(theme, "muted", "Alt+K · Alt+M · F1 help"));
   }
   return parts.join(sep(theme));
-}
-
-export function formatContextBar(percent: number, slots = 8): string {
-  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
-  const filled = Math.round((clamped / 100) * slots);
-  return `${"█".repeat(filled)}${"░".repeat(Math.max(0, slots - filled))}`;
 }
 
 function contextGaugeBadge(

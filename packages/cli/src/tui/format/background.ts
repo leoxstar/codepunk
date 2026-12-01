@@ -12,7 +12,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { TuiState } from "../state.ts";
 export { notify } from "./notify.ts";
-import { physicalModel } from "../chrome/model.ts";
+import { physicalModel } from "./runtime-model.ts";
 
 export function backgroundManager(
   state: TuiState,

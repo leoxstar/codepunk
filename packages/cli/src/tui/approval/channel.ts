@@ -7,7 +7,10 @@ import type {
 } from "codepunk-protocol";
 import type { ApprovalChoice } from "../components/approval-card.ts";
 import { startAttentionBellTimer } from "./attention-bell.ts";
-import { formatApproval, persistentApprovalPreview } from "./text.ts";
+import {
+  formatApproval,
+  persistentApprovalPreview,
+} from "../components/approval-text.ts";
 
 const APPROVAL_CHOICES: readonly ApprovalChoice[] = [
   { key: "a", label: "Allow once", decision: "allow", scope: "once" },

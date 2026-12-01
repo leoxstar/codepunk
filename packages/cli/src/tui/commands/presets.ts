@@ -6,10 +6,10 @@ import {
 } from "codepunk-core";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { TuiState } from "../state.ts";
-import { selectModelReference } from "./model.ts";
-import { physicalModel } from "../chrome/model.ts";
-import { setAutonomyProfile } from "../commands/trust-actions.ts";
-export { setAutonomyProfile } from "../commands/trust-actions.ts";
+import { selectModelReference } from "./model-actions.ts";
+import { physicalModel } from "../format/runtime-model.ts";
+import { setAutonomyProfile } from "./trust-actions.ts";
+export { setAutonomyProfile } from "./trust-actions.ts";
 export async function listPresets(
   runtime: CodepunkRuntime,
   context: ExtensionCommandContext,

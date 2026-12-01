@@ -14,14 +14,14 @@ import {
   recordRecentModel,
   writeUserThinkingSelection,
 } from "codepunk-core";
-import { physicalModel } from "./chrome/model.ts";
+import { physicalModel } from "./format/runtime-model.ts";
 import { refreshStatus } from "./chrome/statusline.ts";
 import { refreshWelcomeWidget } from "./chrome/welcome.ts";
 import { refreshWorkWidget } from "./chrome/work-widget.ts";
-import { modelReference } from "./format/model.ts";
+import { modelReference } from "./commands/model-actions.ts";
 import { persistPiDefaultModel } from "./model.ts";
-import { setupChrome } from "./chrome/setup.ts";
-import { stopRunningSubagents } from "./format/subagents.ts";
+import { setupChrome } from "./setup.ts";
+import { stopRunningSubagents } from "./commands/subagents.ts";
 import type { TuiApprovalChannel } from "./approval/channel.ts";
 import type { TuiState } from "./state.ts";
 

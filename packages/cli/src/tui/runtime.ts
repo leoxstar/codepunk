@@ -5,8 +5,8 @@ import {
   type CodepunkRuntime,
 } from "codepunk-core";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { selectedModel } from "./chrome/model.ts";
-import { setupChrome } from "./chrome/setup.ts";
+import { selectedModel } from "./format/runtime-model.ts";
+import { setupChrome } from "./setup.ts";
 import type { TuiState } from "./state.ts";
 export function setTuiRuntime(state: TuiState, runtime: CodepunkRuntime): void {
   state.runtime = runtime;

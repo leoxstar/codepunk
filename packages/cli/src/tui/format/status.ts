@@ -1,6 +1,6 @@
 import type { CodepunkRuntime } from "codepunk-core";
 import { permissionBehaviorSummary, permissionProfileFor } from "codepunk-core";
-import { currentShellStatus } from "../chrome/status.ts";
+import { currentShellStatus } from "./shell-status.ts";
 import { permissionUsage } from "./permissions.ts";
 import { trustDisplay } from "./trust.ts";
 

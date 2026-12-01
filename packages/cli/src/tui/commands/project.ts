@@ -11,10 +11,13 @@ import {
 } from "../format/commit.ts";
 import { formatSessionList } from "codepunk-core";
 import { formatStatusSummary } from "../format/status-summary.ts";
-import { physicalModel, modelOnboardingMessage } from "../chrome/model.ts";
+import {
+  physicalModel,
+  modelOnboardingMessage,
+} from "../format/runtime-model.ts";
 import { refreshStatus } from "../chrome/statusline.ts";
 import { refreshWorkWidget } from "../chrome/work-widget.ts";
-import { openInteractiveHelp } from "../chrome/help-action.ts";
+import { openInteractiveHelp } from "./help-action.ts";
 import type {
   ExtensionCommandContext,
   ExtensionContext,
@@ -192,7 +195,7 @@ export async function openStatusOverlay(
   context: ExtensionContext,
 ): Promise<void> {
   try {
-    const { createStatusPanel } = await import("../components/status-panel.ts");
+    const { createStatusPanel } = await import("../format/status-panel.ts");
     await context.ui.custom<void>((_tui, theme, keybindings, done) =>
       createStatusPanel(runtime, theme, keybindings, done),
     );

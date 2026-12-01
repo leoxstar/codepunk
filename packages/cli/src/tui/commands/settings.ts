@@ -4,12 +4,12 @@ import {
   writeUserThinkingSelection,
   writeUserTuiPreferences,
 } from "codepunk-core";
-import { setupChrome } from "../chrome/setup.ts";
+import { setupChrome } from "../setup.ts";
 import { refreshStatus } from "../chrome/statusline.ts";
 import { applyTuiTheme, availableThemeChoices } from "../chrome/theme.ts";
 import { refreshWelcomeWidget } from "../chrome/welcome.ts";
 import { refreshWorkWidget } from "../chrome/work-widget.ts";
-import { cycleWorkMode } from "../format/mode-cycle.ts";
+import { cycleWorkMode } from "./mode-cycle.ts";
 import type { TuiState } from "../state.ts";
 import { showPermissionsMenu } from "./permission-actions.ts";
 

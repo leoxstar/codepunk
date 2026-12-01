@@ -1,6 +1,6 @@
 import type { ApprovalRequest } from "codepunk-protocol";
 import type { Component } from "@earendil-works/pi-tui";
-import { formatApproval, persistentApprovalPreview } from "../approval/text.ts";
+import { formatApproval, persistentApprovalPreview } from "./approval-text.ts";
 import {
   BORDERED_MIN_WIDTH,
   frameLines,

@@ -1,12 +1,12 @@
 import type { CodepunkRuntime } from "codepunk-core";
-import { permissionSummary } from "../format/status.ts";
-import { defaultViewportHeight } from "./frame.ts";
+import { permissionSummary } from "./status.ts";
+import { defaultViewportHeight } from "../components/frame.ts";
 import {
   Panel,
   type PanelKeybindings,
   type PanelSection,
   type PanelTheme,
-} from "./panel.ts";
+} from "../components/panel.ts";
 
 interface FieldGroup {
   readonly label: string;

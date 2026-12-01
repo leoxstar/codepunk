@@ -1,12 +1,12 @@
 import type { CodepunkRuntime } from "codepunk-core";
-import { formatStatusSummary } from "../format/status-summary.ts";
-import { defaultViewportHeight } from "./frame.ts";
+import { formatStatusSummary } from "./status-summary.ts";
+import { defaultViewportHeight } from "../components/frame.ts";
 import {
   Panel,
   type PanelKeybindings,
   type PanelSection,
   type PanelTheme,
-} from "./panel.ts";
+} from "../components/panel.ts";
 
 const STATUS_GROUPS: readonly {
   readonly label: string;

@@ -24,7 +24,7 @@ import {
   permissionUsage,
 } from "../format/permissions.ts";
 import { parsePermissionWhyCommand } from "../chrome/help.ts";
-import { setupChrome } from "../chrome/setup.ts";
+import { setupChrome } from "../setup.ts";
 import type { TuiState } from "../state.ts";
 import { permissionSummary } from "../format/status.ts";
 import { setAutonomyProfile } from "./trust-actions.ts";
@@ -282,7 +282,7 @@ async function showPermissionPanel(
 ): Promise<boolean> {
   try {
     const { createPermissionPanel } =
-      await import("../components/permission-panel.ts");
+      await import("../format/permission-panel.ts");
     await context.ui.custom<void>((_tui, theme, keybindings, done) =>
       createPermissionPanel(runtime, theme, keybindings, done),
     );

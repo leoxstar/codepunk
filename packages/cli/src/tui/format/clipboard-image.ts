@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { getNativeClipboard } from "@earendil-works/pi-tui";
 import { createUlid } from "codepunk-core";
 
 const execFileAsync = promisify(execFile);
@@ -63,6 +64,18 @@ export async function captureClipboardImage(
   const dir = path.join(workspaceRoot, ".codepunk", "clipboard");
   await fs.mkdir(dir, { recursive: true });
   const target = path.join(dir, `clipboard-${createUlid()}.png`);
+
+  const native = getNativeClipboard();
+  if (native !== undefined) {
+    const bytes = await native.getImage().catch(() => undefined);
+    if (bytes instanceof Uint8Array && bytes.byteLength > 0) {
+      await fs.writeFile(target, bytes);
+      return target;
+    }
+    if (bytes === null) {
+      throw new Error("no PNG image found on clipboard");
+    }
+  }
 
   if (process.platform === "darwin") {
     const script = [

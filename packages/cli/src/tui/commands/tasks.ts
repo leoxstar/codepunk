@@ -9,7 +9,7 @@ import {
   showBackgroundTasks,
 } from "../format/background.ts";
 import { notify } from "../format/notify.ts";
-import { manageSubagents } from "../format/subagents.ts";
+import { manageSubagents } from "./subagents.ts";
 import type { TuiState } from "../state.ts";
 import type {
   TaskCenterAction,

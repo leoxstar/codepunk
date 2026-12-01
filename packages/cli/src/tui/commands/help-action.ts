@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TuiState } from "../state.ts";
-import { codepunkHelp } from "./help.ts";
+import { codepunkHelp } from "../chrome/help.ts";
 
 const ARG_COMMANDS = new Set([
   "/subagent",
@@ -38,44 +38,42 @@ export async function dispatchSlashOrPrefill(
   }
   switch (command) {
     case "/settings": {
-      const { showInteractiveSettingsMenu } =
-        await import("../commands/settings.ts");
+      const { showInteractiveSettingsMenu } = await import("./settings.ts");
       await showInteractiveSettingsMenu(state, context, "");
       return;
     }
     case "/permissions": {
-      const { configurePermissions } =
-        await import("../commands/permission-actions.ts");
+      const { configurePermissions } = await import("./permission-actions.ts");
       await configurePermissions(state, context, "");
       return;
     }
     case "/trust": {
-      const { configureTrust } = await import("../commands/trust-actions.ts");
+      const { configureTrust } = await import("./trust-actions.ts");
       await configureTrust(state, context, "");
       return;
     }
     case "/resume": {
-      const { resumeSession } = await import("../commands/session.ts");
+      const { resumeSession } = await import("./session.ts");
       await resumeSession(state, context, "");
       return;
     }
     case "/new": {
-      const { startNewSession } = await import("../commands/session.ts");
+      const { startNewSession } = await import("./session.ts");
       await startNewSession(state, context);
       return;
     }
     case "/tasks": {
-      const { showTaskCenter } = await import("../commands/tasks.ts");
+      const { showTaskCenter } = await import("./tasks.ts");
       await showTaskCenter(state, runtime, context as never);
       return;
     }
     case "/rewind": {
-      const { openRewindPicker } = await import("../commands/rewind.ts");
+      const { openRewindPicker } = await import("./rewind.ts");
       await openRewindPicker(state, context as never);
       return;
     }
     case "/copy": {
-      const { runCopyAction } = await import("../commands/copy.ts");
+      const { runCopyAction } = await import("./copy.ts");
       await runCopyAction(runtime, context, "");
       return;
     }

@@ -88,6 +88,12 @@ export function nextScrollOffset(
   }
 }
 
+export function formatContextBar(percent: number, slots = 8): string {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const filled = Math.round((clamped / 100) * slots);
+  return `${"█".repeat(filled)}${"░".repeat(Math.max(0, slots - filled))}`;
+}
+
 export function defaultViewportHeight(rows = process.stdout.rows): number {
   if (typeof rows !== "number" || !Number.isFinite(rows) || rows <= 0) {
     return 18;

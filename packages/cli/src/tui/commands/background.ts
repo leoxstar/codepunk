@@ -6,13 +6,9 @@ import {
 } from "../format/background.ts";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { notify } from "../format/notify.ts";
-import { listPresets, usePreset } from "../format/presets.ts";
+import { listPresets, usePreset } from "./presets.ts";
 import { recapRange, formatRecap } from "../format/recap.ts";
-import {
-  formatSubagents,
-  runSubagent,
-  manageSubagents,
-} from "../format/subagents.ts";
+import { formatSubagents, runSubagent, manageSubagents } from "./subagents.ts";
 import { createSessionRecap } from "codepunk-core";
 import type { TuiCommand } from "../define-command.ts";
 import { commandContext } from "../command-context.ts";

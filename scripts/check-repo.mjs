@@ -5,6 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  checkCliLayerDag,
   checkCliSize,
   checkCoreLayerDag,
   checkCoreSize,
@@ -201,6 +202,7 @@ export async function checkRepository({
 
   await checkSourceImports(normalizedRoot, scanned, add);
   await checkCliSize(normalizedRoot, scanned, add);
+  await checkCliLayerDag(normalizedRoot, scanned, add);
   await checkCoreSize(normalizedRoot, scanned, add);
   await checkCoreLayerDag(normalizedRoot, scanned, add);
   await checkDuplicateFunctions(normalizedRoot, scanned, add);

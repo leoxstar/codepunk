@@ -8,40 +8,43 @@ import {
 } from "codepunk-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, type Component } from "@earendil-works/pi-tui";
-import type { TuiState } from "../state.ts";
-import { runTrackedTuiCommand } from "../command-context.ts";
-import { openInteractiveHelp } from "./help-action.ts";
-import { selectedModel, noAuthenticatedModelsMessage } from "./model.ts";
-import { refreshStatus, renderHeader } from "./statusline.ts";
-import { sandboxStatusLines } from "./status.ts";
-import { EditorBridge } from "./widgets.ts";
-import { isSlashCommand } from "../host-commands.ts";
+import type { TuiState } from "./state.ts";
+import { runTrackedTuiCommand } from "./command-context.ts";
+import { openInteractiveHelp } from "./commands/help-action.ts";
+import {
+  selectedModel,
+  noAuthenticatedModelsMessage,
+} from "./format/runtime-model.ts";
+import { refreshStatus, renderHeader } from "./chrome/statusline.ts";
+import { sandboxStatusLines } from "./format/shell-status.ts";
+import { EditorBridge } from "./chrome/widgets.ts";
+import { isSlashCommand } from "./host-commands.ts";
 import {
   formatConfigReload,
   formatPluginReload,
   formatSkillReload,
-} from "../format/reload.ts";
-import { formatMcpReload } from "../format/status.ts";
+} from "./format/reload.ts";
+import { formatMcpReload } from "./format/status.ts";
 import {
   forkCurrentSession,
   navigateSessionTree,
   resumeSession,
   startNewSession,
-} from "../commands/session.ts";
-import { configurePermissions } from "../commands/permission-actions.ts";
-import { runCopyAction } from "../commands/copy.ts";
-import { sendWorkspaceImage } from "../commands/images.ts";
-import { showInteractiveSettingsMenu } from "../commands/settings.ts";
-import { configureTrust } from "../commands/trust-actions.ts";
-import { extractDroppedImageInput } from "../format/clipboard-image.ts";
-import { refreshWelcomeWidget } from "./welcome.ts";
-import { refreshWorkWidget } from "./work-widget.ts";
+} from "./commands/session.ts";
+import { configurePermissions } from "./commands/permission-actions.ts";
+import { runCopyAction } from "./commands/copy.ts";
+import { sendWorkspaceImage } from "./commands/images.ts";
+import { showInteractiveSettingsMenu } from "./commands/settings.ts";
+import { configureTrust } from "./commands/trust-actions.ts";
+import { extractDroppedImageInput } from "./format/clipboard-image.ts";
+import { refreshWelcomeWidget } from "./chrome/welcome.ts";
+import { refreshWorkWidget } from "./chrome/work-widget.ts";
 import {
   promptForMissingModel,
   availableModels,
   selectModelReference,
-} from "../format/model.ts";
-import { sessionSummary } from "../format/status-summary.ts";
+} from "./commands/model-actions.ts";
+import { sessionSummary } from "./format/status-summary.ts";
 
 function component(text: () => string, visible: () => boolean): Component {
   return {

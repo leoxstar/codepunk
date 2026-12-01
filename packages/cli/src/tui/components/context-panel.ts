@@ -1,9 +1,9 @@
 import { truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import type { CodepunkRuntime } from "codepunk-core";
-import { formatContextBar } from "../chrome/statusline.ts";
 import {
   BORDERED_MIN_WIDTH,
   defaultViewportHeight,
+  formatContextBar,
   frameLines,
   isCloseInput,
   sliceViewport,

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  checkCliLayerDag,
   checkCoreLayerDag,
   checkDuplicateFunctions,
 } from "../scripts/checks/architecture.mjs";
@@ -112,6 +113,48 @@ test("checkDuplicateFunctions flags identical >=15-line function bodies across f
         (f) => f.rule === "code.duplicate" && f.rel === "packages/cli/src/b.ts",
       ),
       `expected code.duplicate finding, got: ${JSON.stringify(findings)}`,
+    );
+  });
+});
+
+test("checkCliLayerDag rejects upward TUI layer imports and layer cycles", async () => {
+  await withTempWorkspace(async (root) => {
+    const write = (rel, body) => {
+      const full = path.join(root, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, body, "utf8");
+      return rel;
+    };
+
+    const files = [
+      write(
+        "packages/cli/src/tui/components/a.ts",
+        'import { b } from "../chrome/b.ts";\nexport const a = b;\n',
+      ),
+      write(
+        "packages/cli/src/tui/chrome/b.ts",
+        'import { a } from "../components/a.ts";\nexport const b = a;\n',
+      ),
+    ];
+
+    const findings = [];
+    await checkCliLayerDag(root, files, (rule, rel, message) => {
+      findings.push({ rule, rel, message });
+    });
+
+    assert.ok(
+      findings.some(
+        (f) =>
+          f.rule === "cli.layer" &&
+          f.rel === "packages/cli/src/tui/components/a.ts",
+      ),
+      `expected cli.layer finding, got: ${JSON.stringify(findings)}`,
+    );
+    assert.ok(
+      findings.some(
+        (f) => f.rule === "cli.cycle" && f.message.includes("chrome"),
+      ),
+      `expected cli.cycle finding, got: ${JSON.stringify(findings)}`,
     );
   });
 });

@@ -1,5 +1,5 @@
 import { showModelRoles } from "../format/roles.ts";
-import { showFavoriteModels, toggleFavorite } from "../format/model.ts";
+import { showFavoriteModels, toggleFavorite } from "./model-actions.ts";
 import { recordReviewFailure, formatStructuredReview } from "../format/plan.ts";
 import { notify } from "../format/notify.ts";
 import {

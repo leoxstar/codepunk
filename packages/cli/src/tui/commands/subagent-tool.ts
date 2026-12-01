@@ -3,7 +3,7 @@ import {
   runReadOnlySubagent,
   type SubagentToolExecutor,
 } from "codepunk-core";
-import { physicalModel } from "../chrome/model.ts";
+import { physicalModel } from "../format/runtime-model.ts";
 import {
   observeSubagentEvent,
   updateSubagentStatus,

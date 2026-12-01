@@ -437,6 +437,95 @@ export async function checkCoreLayerDag(root, files, add) {
   }
 }
 
+export const TUI_LAYER_RANKS = new Map([
+  ["renderers", 0],
+  ["components", 0],
+  ["approval", 1],
+  ["format", 2],
+  ["chrome", 3],
+  ["commands", 4],
+]);
+
+function tuiLayerName(tuiRelativePath) {
+  const parts = tuiRelativePath.split("/");
+  if (parts.length <= 1) {
+    return null;
+  }
+  return parts[0];
+}
+
+export async function checkCliLayerDag(root, files, add) {
+  const tuiRootRel = "packages/cli/src/tui";
+  const tuiRootAbs = path.join(root, tuiRootRel);
+  const tuiFiles = sourceFilesForPackage(files, tuiRootRel);
+  const edges = new Map();
+
+  for (const relativePath of tuiFiles) {
+    const tuiRel = relativePath.slice(`${tuiRootRel}/`.length);
+    const srcLayer = tuiLayerName(tuiRel);
+    if (srcLayer === null) {
+      continue;
+    }
+    const srcRank = TUI_LAYER_RANKS.get(srcLayer);
+    if (srcRank === undefined) {
+      add(
+        "cli.layer",
+        relativePath,
+        `unknown TUI layer directory "${srcLayer}"; expected one of ${[...TUI_LAYER_RANKS.keys()].join(", ")}`,
+      );
+      continue;
+    }
+    if (!edges.has(srcLayer)) {
+      edges.set(srcLayer, new Set());
+    }
+
+    const content = await readFile(path.join(root, relativePath), "utf8");
+    const ranges = nonCodeRanges(content);
+    for (const specifier of extractImportSpecifiers(content, ranges)) {
+      if (!specifier.startsWith(".")) {
+        continue;
+      }
+      const resolved = path.resolve(
+        path.dirname(path.join(root, relativePath)),
+        specifier,
+      );
+      if (!isInside(tuiRootAbs, resolved)) {
+        continue;
+      }
+      const targetTuiRel = path
+        .relative(tuiRootAbs, resolved)
+        .split(path.sep)
+        .join("/");
+      const dstLayer = tuiLayerName(targetTuiRel);
+      if (dstLayer === null) {
+        continue;
+      }
+      const dstRank = TUI_LAYER_RANKS.get(dstLayer);
+      if (dstRank !== undefined && dstRank > srcRank) {
+        add(
+          "cli.layer",
+          relativePath,
+          `layer violation: tui/${srcLayer} (T${srcRank}) cannot import tui/${dstLayer} (T${dstRank}) via ${specifier}`,
+        );
+      }
+      if (dstLayer !== srcLayer) {
+        edges.get(srcLayer).add(dstLayer);
+        if (!edges.has(dstLayer)) {
+          edges.set(dstLayer, new Set());
+        }
+      }
+    }
+  }
+
+  for (const scc of findTarjanSccs(edges)) {
+    add(
+      "cli.cycle",
+      tuiRootRel,
+      `internal dependency cycle detected among TUI layers: ${scc.join(" <-> ")}`,
+    );
+  }
+}
+
 const DUPLICATE_FUNCTION_MIN_LINES = 15;
 
 export async function checkDuplicateFunctions(root, files, add) {

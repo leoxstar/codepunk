@@ -40,7 +40,7 @@ const { HelpBrowser } = await importSource(
   "packages/cli/src/tui/components/help-browser.ts",
 );
 const { nextWorkMode, cycleWorkMode } = await importSource(
-  "packages/cli/src/tui/format/mode-cycle.ts",
+  "packages/cli/src/tui/commands/mode-cycle.ts",
 );
 const { codepunkToolRendererResolver } = await importSource(
   "packages/cli/src/tui/renderers/index.ts",
@@ -772,9 +772,9 @@ test("External readiness: codepunk setup writes 0600 auth.json and default model
 
 test("External readiness: user-visible TUI onboarding and model prompts have no Pi brand leaks", async () => {
   for (const rel of [
-    "packages/cli/src/tui/chrome/model.ts",
-    "packages/cli/src/tui/format/model.ts",
-    "packages/cli/src/tui/chrome/setup.ts",
+    "packages/cli/src/tui/format/runtime-model.ts",
+    "packages/cli/src/tui/commands/model-actions.ts",
+    "packages/cli/src/tui/setup.ts",
     "packages/cli/src/tui/chrome/help.ts",
   ]) {
     const content = await fs.readFile(path.resolve(process.cwd(), rel), "utf8");

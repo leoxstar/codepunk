@@ -5,7 +5,7 @@ import {
   ModelRoleError,
   type CodepunkRuntime,
 } from "codepunk-core";
-import { physicalModel } from "../chrome/model.ts";
+import { physicalModel } from "./runtime-model.ts";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 export async function showModelRoles(
   runtime: CodepunkRuntime,
