@@ -7,8 +7,32 @@ and releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.3]
+
 ### Added
 
+- Granular Pi 1.7.0 transcript notice configuration keys
+  (`tui.notice_cache_misses`, `tui.notice_cache_warming`,
+  `tui.notice_compaction_costs`, `tui.notice_reasoning_drops`, inheriting
+  `tui.cache_notices` by default) and an interactive `/settings` -> `Notices`
+  submenu.
+- Forwarded Pi 1.7.0 `createAgentSessionServices()` diagnostics (including
+  `models.json` schema/parse errors and extension registration errors) into
+  `runtime.loadedConfig.warnings` (surfacing in `print`, `json`, `acp`, and TUI)
+  and `host.setModel()` failure messages.
+- Privilege-preserving OSC 7577 terminal session resume
+  (`packages/cli/src/terminal-resume.ts`) that captures and strips
+  `OSC7577_TOKEN` before child startup, preserves session restriction and
+  isolation flags (`--permission-mode read-only|standard`, `--approval ask|deny`,
+  `--autonomy`, `--scoped-rules`, `--sandbox required`,
+  `--filesystem workspace`, `--tools`, `--network-allow`, `--network-deny`,
+  `--no-trust`, `--bare`, `--no-skills`, `--no-plugins`, `--no-mcp`,
+  `--memory false`, `--add-dir`), clears on explicit quit, and never re-emits
+  privilege-widening flags.
+- Captured the immutable `0.1.2` compatibility corpus
+  (`tests/fixtures/compat/0.1.2/`, 20 files + `MANIFEST.json`) from published
+  `codepunk-cli@0.1.2` and extended `tests/compat.test.mjs` to validate both
+  `0.1.1` and `0.1.2` corpora.
 - Zero-dependency seeded property-testing engine (`tests/support/property.mjs`)
   and 15 adversarial security and state-machine property suites
   (`tests/invariants-security-properties.test.mjs`,
