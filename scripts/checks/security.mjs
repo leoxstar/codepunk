@@ -55,54 +55,66 @@ const SECRET_PATTERNS = [
   },
 ];
 
-export async function scanFileContents(root, files, add) {
-  for (const relativePath of files) {
-    let buffer;
-    try {
-      buffer = await readFile(path.join(root, relativePath));
-    } catch (error) {
-      add(
-        "repo.internal",
-        relativePath,
-        `cannot read source file: ${error.message}`,
-      );
-      continue;
-    }
-    if (buffer.includes(0)) {
-      add(
-        "hygiene.binary",
-        relativePath,
-        "binary or NUL-containing files are not permitted in the product tree",
-      );
-      continue;
-    }
-    const content = buffer.toString("utf8");
-    if (content.includes("\r")) {
-      add(
-        "repo.lineEndings",
-        relativePath,
-        "text file contains a carriage return; repository text must use LF line endings",
-      );
-    }
-
-    for (const pattern of ABSOLUTE_USER_PATTERNS) {
-      if (pattern.test(content)) {
+export async function scanFileContents(root, files, add, textCache = null) {
+  const BATCH_SIZE = 64;
+  for (let offset = 0; offset < files.length; offset += BATCH_SIZE) {
+    const batch = files.slice(offset, offset + BATCH_SIZE);
+    const loaded = await Promise.all(
+      batch.map(async (relativePath) => {
+        try {
+          const buffer = await readFile(path.join(root, relativePath));
+          return { relativePath, buffer, error: null };
+        } catch (error) {
+          return { relativePath, buffer: null, error };
+        }
+      }),
+    );
+    for (const { relativePath, buffer, error } of loaded) {
+      if (error !== null || buffer === null) {
         add(
-          "security.absolute-path",
+          "repo.internal",
           relativePath,
-          "contains a local personal absolute path",
+          `cannot read source file: ${error.message}`,
         );
-        break;
+        continue;
       }
-    }
-
-    for (const secret of SECRET_PATTERNS) {
-      if (secret.pattern.test(content)) {
+      if (buffer.includes(0)) {
         add(
-          "security.credential",
+          "hygiene.binary",
           relativePath,
-          `contains a credential-shaped value (${secret.name})`,
+          "binary or NUL-containing files are not permitted in the product tree",
         );
+        continue;
+      }
+      const content = buffer.toString("utf8");
+      textCache?.set(relativePath, content);
+      if (content.includes("\r")) {
+        add(
+          "repo.lineEndings",
+          relativePath,
+          "text file contains a carriage return; repository text must use LF line endings",
+        );
+      }
+
+      for (const pattern of ABSOLUTE_USER_PATTERNS) {
+        if (pattern.test(content)) {
+          add(
+            "security.absolute-path",
+            relativePath,
+            "contains a local personal absolute path",
+          );
+          break;
+        }
+      }
+
+      for (const secret of SECRET_PATTERNS) {
+        if (secret.pattern.test(content)) {
+          add(
+            "security.credential",
+            relativePath,
+            `contains a credential-shaped value (${secret.name})`,
+          );
+        }
       }
     }
   }

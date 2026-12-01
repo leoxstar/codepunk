@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import path from "node:path";
 import { promises as fs } from "node:fs";
 import {
   BUILD_PI_SESSION_VERSION as PI_SESSION_VERSION,
@@ -798,46 +797,4 @@ export class SessionStore {
   }
 }
 
-export async function listSessionIndex(
-  rootDir: string,
-  projectId?: string,
-): Promise<SessionIndexEntry[]> {
-  const projectsDir = path.join(rootDir, "projects");
-  const entries: SessionIndexEntry[] = [];
-  let projects: string[];
-  try {
-    projects = await fs.readdir(projectsDir);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return entries;
-    }
-    throw error;
-  }
-  for (const project of projects) {
-    if (projectId !== undefined && project !== projectId) {
-      continue;
-    }
-    const sessionsDir = path.join(projectsDir, project, "sessions");
-    let sessions: string[];
-    try {
-      sessions = await fs.readdir(sessionsDir);
-    } catch {
-      continue;
-    }
-    for (const session of sessions) {
-      const logPath = path.join(sessionsDir, session, "session.jsonl");
-      try {
-        const loaded = await readSessionLog(logPath);
-        entries.push({
-          sessionId: loaded.header.id,
-          path: path.dirname(logPath),
-          header: loaded.header,
-          lastSeq: loaded.events.at(-1)?.seq ?? 0,
-        });
-      } catch {
-        // A corrupt or partially created session is not indexed as resumable.
-      }
-    }
-  }
-  return entries;
-}
+export { listSessionIndex } from "./listing.ts";

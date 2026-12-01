@@ -132,11 +132,13 @@ export {
 export { pathsHome } from "./runtime/engine/helpers.ts";
 export { MemoryManager, exportMemoryRecords } from "./state/memory/index.ts";
 export {
+  formatSessionList,
+  listProjectSessions,
+} from "./state/session/listing.ts";
+export {
   exportSession,
   forkSession,
   forkLiveSession,
-  formatSessionList,
-  listProjectSessions,
   pinSession,
   resolveSession,
 } from "./state/session/ops.ts";
@@ -162,14 +164,16 @@ export {
 } from "./state/retention/session-management.ts";
 export { planRetention } from "./state/retention/index.ts";
 export {
+  initializeStateVersion,
+  readStateVersionInfo,
+} from "./state/retention/state-version.ts";
+export {
   appendRetentionOperation,
   applyGc,
   applyMigration,
   checkMigration,
   createBackup,
-  initializeStateVersion,
   listBackups,
-  readStateVersionInfo,
   restoreBackup,
 } from "./state/retention/lifecycle.ts";
 export {

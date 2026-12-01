@@ -99,13 +99,14 @@ export async function checkRepository({
     }
   }
 
+  const textCache = new Map();
   await scanWorkingTreeHygiene(
     normalizedRoot,
     add,
     trackedDirectories,
     trackedSet,
   );
-  await scanFileContents(normalizedRoot, scanned, add);
+  await scanFileContents(normalizedRoot, scanned, add, textCache);
   await checkMarkdownLinks(normalizedRoot, scanned, add);
   await checkCiContract(normalizedRoot, scanned, add);
   await checkDocumentationContract(normalizedRoot, add);
@@ -200,12 +201,12 @@ export async function checkRepository({
     checkLockfile(parsePnpmLock(lockfileContent), add);
   }
 
-  await checkSourceImports(normalizedRoot, scanned, add);
-  await checkCliSize(normalizedRoot, scanned, add);
-  await checkCliLayerDag(normalizedRoot, scanned, add);
-  await checkCoreSize(normalizedRoot, scanned, add);
-  await checkCoreLayerDag(normalizedRoot, scanned, add);
-  await checkDuplicateFunctions(normalizedRoot, scanned, add);
+  await checkSourceImports(normalizedRoot, scanned, add, textCache);
+  await checkCliSize(normalizedRoot, scanned, add, textCache);
+  await checkCliLayerDag(normalizedRoot, scanned, add, textCache);
+  await checkCoreSize(normalizedRoot, scanned, add, textCache);
+  await checkCoreLayerDag(normalizedRoot, scanned, add, textCache);
+  await checkDuplicateFunctions(normalizedRoot, scanned, add, textCache);
 
   if (requireBuilt) {
     await checkBuiltEntries(normalizedRoot, scanned, add);

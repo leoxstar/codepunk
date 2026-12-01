@@ -3,7 +3,6 @@ import {
   ensureProjectConfigDir,
   ensureProjectRegistration,
   findDeliveryRoot,
-  forkSession,
   initializeStateVersion,
   loadConfig,
   projectPaths,
@@ -88,6 +87,7 @@ export async function prepareFork(
       projectTrusted: workspaceTrust.grants.config,
     },
   );
+  const { forkSession } = await import("./fork-session.ts");
   const result = await forkSession({
     rootDir: paths.home,
     cwd: paths.cwd,

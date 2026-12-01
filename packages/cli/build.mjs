@@ -7,6 +7,7 @@ import * as esbuild from "esbuild";
 
 const CLI_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(CLI_DIR, "..", "..");
+const PROTOCOL_SRC_DIR = path.join(REPO_ROOT, "packages", "protocol", "src");
 const CORE_SRC_DIR = path.join(REPO_ROOT, "packages", "core", "src");
 const CLI_SRC_DIR = path.join(CLI_DIR, "src");
 const require = createRequire(import.meta.url);
@@ -79,15 +80,15 @@ function deriveExternals(cliPkg) {
   return externals;
 }
 
-function parseCoreExportMap() {
-  const indexSource = readFileSync(path.join(CORE_SRC_DIR, "index.ts"), "utf8");
+function parseBarrelExportMap(srcDir) {
+  const indexSource = readFileSync(path.join(srcDir, "index.ts"), "utf8");
   const exportMap = new Map();
   const reExportPattern =
     /export\s+(type\s+)?\{([^}]+)\}\s+from\s+["'](\.[^"']+)["'];/gu;
   for (const match of indexSource.matchAll(reExportPattern)) {
     const isBlockType = match[1] !== undefined;
     const specifiers = match[2];
-    const modulePath = path.resolve(CORE_SRC_DIR, match[3]);
+    const modulePath = path.resolve(srcDir, match[3]);
     if (isBlockType) {
       continue;
     }
@@ -108,32 +109,42 @@ function parseCoreExportMap() {
 }
 
 /**
- * Expands `import { ... } from "codepunk-core"` in CLI sources directly to the
- * defining `packages/core/src/*` submodules during bundling so esbuild's ESM
- * splitter isolates lightweight commands (e.g. `config`, `sessions`, `trust`)
- * from heavy runtime dependencies like `@earendil-works/pi-coding-agent` and
- * `@anthropic-ai/sandbox-runtime`. Source code still imports only from the
- * public `codepunk-core` root export.
+ * Expands `import { ... } from "codepunk-core"` and `"codepunk-protocol"` in
+ * CLI/core sources directly to their defining `packages/{core,protocol}/src/*`
+ * submodules during bundling so esbuild's ESM splitter isolates lightweight
+ * commands (e.g. `config`, `sessions`, `trust`, `memory`) from heavy runtime
+ * dependencies like `@earendil-works/pi-coding-agent` and `typebox`. Source
+ * code still imports only from the public package root exports.
  */
 function expandCoreBarrelPlugin() {
-  const exportMap = parseCoreExportMap();
+  const barrels = new Map([
+    ["codepunk-core", parseBarrelExportMap(CORE_SRC_DIR)],
+    ["codepunk-protocol", parseBarrelExportMap(PROTOCOL_SRC_DIR)],
+  ]);
   const importPattern =
-    /^([ \t]*)import\s+\{([^}]+)\}\s+from\s+["']codepunk-core["'];/gmu;
+    /^([ \t]*)import\s+\{([^}]+)\}\s+from\s+["'](codepunk-(?:core|protocol))["'];/gmu;
   return {
-    name: "expand-core-barrel",
+    name: "expand-internal-barrels",
     setup(build) {
       build.onLoad({ filter: /\.ts$/ }, (args) => {
-        if (!args.path.startsWith(CLI_SRC_DIR + path.sep)) {
+        if (
+          !args.path.startsWith(CLI_SRC_DIR + path.sep) &&
+          !args.path.startsWith(CORE_SRC_DIR + path.sep)
+        ) {
           return null;
         }
         const contents = readFileSync(args.path, "utf8");
-        if (!contents.includes('"codepunk-core"')) {
+        if (
+          !contents.includes('"codepunk-core"') &&
+          !contents.includes('"codepunk-protocol"')
+        ) {
           return null;
         }
         let changed = false;
         const rewritten = contents.replace(
           importPattern,
-          (fullMatch, indent, specifiers) => {
+          (fullMatch, indent, specifiers, pkgName) => {
+            const exportMap = barrels.get(pkgName);
             const grouped = new Map();
             const unmapped = [];
             for (const raw of specifiers.split(",")) {

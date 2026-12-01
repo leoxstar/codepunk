@@ -15,6 +15,116 @@ import {
 
 const { createScanner, LanguageVariant, ScriptTarget, SyntaxKind } = ts;
 
+const MAX_ANALYSIS_CACHE_ENTRIES = 2_000;
+const ANALYSIS_CACHE = new Map();
+
+async function readSourceText(root, relativePath, textCache) {
+  if (
+    textCache !== null &&
+    textCache !== undefined &&
+    textCache.has(relativePath)
+  ) {
+    return textCache.get(relativePath);
+  }
+  const content = await readFile(path.join(root, relativePath), "utf8");
+  textCache?.set(relativePath, content);
+  return content;
+}
+
+function getFileAnalysis(relativePath, content) {
+  const cached = ANALYSIS_CACHE.get(relativePath);
+  if (cached !== undefined && cached.content === content) {
+    return cached;
+  }
+  if (ANALYSIS_CACHE.size >= MAX_ANALYSIS_CACHE_ENTRIES) {
+    ANALYSIS_CACHE.clear();
+  }
+  const entry = {
+    content,
+    ranges: null,
+    specifiers: null,
+    astAnalyzed: false,
+    functionSpans: null,
+    duplicateFunctions: null,
+  };
+  ANALYSIS_CACHE.set(relativePath, entry);
+  return entry;
+}
+
+function getCachedNonCodeRanges(relativePath, content) {
+  const entry = getFileAnalysis(relativePath, content);
+  if (entry.ranges === null) {
+    entry.ranges = nonCodeRanges(content);
+  }
+  return entry.ranges;
+}
+
+function getCachedImportSpecifiers(relativePath, content) {
+  const entry = getFileAnalysis(relativePath, content);
+  if (entry.specifiers === null) {
+    const ranges = getCachedNonCodeRanges(relativePath, content);
+    entry.specifiers = [...extractImportSpecifiers(content, ranges)];
+  }
+  return entry.specifiers;
+}
+
+function ensureAstAnalysis(relativePath, content) {
+  const entry = getFileAnalysis(relativePath, content);
+  if (entry.astAnalyzed) {
+    return entry;
+  }
+  const sourceFile = ts.createSourceFile(
+    relativePath,
+    content,
+    ScriptTarget.Latest,
+    true,
+  );
+  const functionSpans = [];
+  const visit = (node) => {
+    if (isFunctionLikeNode(node) && node.body !== undefined) {
+      const startLine =
+        sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
+          .line + 1;
+      const endLine =
+        sourceFile.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
+      functionSpans.push({ startLine, lines: endLine - startLine + 1 });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  const duplicateFunctions = [];
+  for (const statement of sourceFile.statements) {
+    if (!ts.isFunctionDeclaration(statement) || statement.body === undefined) {
+      continue;
+    }
+    const startLine =
+      sourceFile.getLineAndCharacterOfPosition(statement.getStart(sourceFile))
+        .line + 1;
+    const endLine =
+      sourceFile.getLineAndCharacterOfPosition(statement.getEnd()).line + 1;
+    if (endLine - startLine + 1 < DUPLICATE_FUNCTION_MIN_LINES) {
+      continue;
+    }
+    const normalized = statement.body
+      .getText(sourceFile)
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith("//"))
+      .join("\n");
+    duplicateFunctions.push({
+      name: statement.name?.text ?? "<anonymous>",
+      startLine,
+      normalized,
+    });
+  }
+
+  entry.functionSpans = functionSpans;
+  entry.duplicateFunctions = duplicateFunctions;
+  entry.astAnalyzed = true;
+  return entry;
+}
+
 function packageNameForSpecifier(specifier) {
   if (specifier.startsWith("@")) {
     return specifier.split("/").slice(0, 2).join("/");
@@ -211,40 +321,26 @@ function inspectFunctionSizes(
   rule = "cli.size",
   limit = CLI_FUNCTION_LIMIT,
 ) {
-  const sourceFile = ts.createSourceFile(
-    relativePath,
-    content,
-    ScriptTarget.Latest,
-    true,
-  );
-  const visit = (node) => {
-    if (isFunctionLikeNode(node) && node.body !== undefined) {
-      const startLine =
-        sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
-          .line + 1;
-      const endLine =
-        sourceFile.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
-      const lines = endLine - startLine + 1;
-      if (lines > limit) {
-        add(
-          rule,
-          relativePath,
-          `function starting at line ${startLine} has ${lines} lines; limit is ${limit}`,
-        );
-      }
+  const { functionSpans } = ensureAstAnalysis(relativePath, content);
+  for (const { startLine, lines } of functionSpans) {
+    if (lines > limit) {
+      add(
+        rule,
+        relativePath,
+        `function starting at line ${startLine} has ${lines} lines; limit is ${limit}`,
+      );
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
+  }
 }
 
-export async function checkCliSize(root, files, add) {
+export async function checkCliSize(root, files, add, textCache = null) {
   const cliRoot = "packages/cli";
-  for (const relativePath of sourceFilesForPackage(files, cliRoot)) {
+  const cliFiles = sourceFilesForPackage(files, cliRoot);
+  for (const relativePath of cliFiles) {
     if (CLI_SIZE_EXEMPTIONS.has(relativePath)) {
       continue;
     }
-    const content = await readFile(path.join(root, relativePath), "utf8");
+    const content = await readSourceText(root, relativePath, textCache);
     const lines = physicalLineCount(content);
     if (lines > CLI_SOURCE_FILE_LIMIT) {
       add(
@@ -260,13 +356,13 @@ export async function checkCliSize(root, files, add) {
     "packages/cli/src/args/",
     "packages/cli/src/commands/",
   ];
-  for (const relativePath of sourceFilesForPackage(files, cliRoot)) {
+  for (const relativePath of cliFiles) {
     if (
       !eagerDirectories.some((directory) => relativePath.startsWith(directory))
     ) {
       continue;
     }
-    const content = await readFile(path.join(root, relativePath), "utf8");
+    const content = await readSourceText(root, relativePath, textCache);
     if (
       /^(?![ \t]*\/\/)[ \t]*import\s+(?:type\s+)?(?:[^'"]*?\s+from\s+)?["']@earendil-works\/pi-tui(?:\/[^"']*)?["']/mu.test(
         content,
@@ -284,10 +380,10 @@ export async function checkCliSize(root, files, add) {
   }
 }
 
-export async function checkCoreSize(root, files, add) {
+export async function checkCoreSize(root, files, add, textCache = null) {
   const coreRoot = "packages/core/src";
   for (const relativePath of sourceFilesForPackage(files, coreRoot)) {
-    const content = await readFile(path.join(root, relativePath), "utf8");
+    const content = await readSourceText(root, relativePath, textCache);
     const lines = physicalLineCount(content);
     if (lines > CORE_SOURCE_FILE_LIMIT) {
       add(
@@ -379,7 +475,7 @@ function findTarjanSccs(edges) {
   return sccs;
 }
 
-export async function checkCoreLayerDag(root, files, add) {
+export async function checkCoreLayerDag(root, files, add, textCache = null) {
   const coreRootRel = "packages/core/src";
   const coreRootAbs = path.join(root, coreRootRel);
   const coreFiles = sourceFilesForPackage(files, coreRootRel);
@@ -404,9 +500,8 @@ export async function checkCoreLayerDag(root, files, add) {
       edges.set(srcInfo.moduleKey, new Set());
     }
 
-    const content = await readFile(path.join(root, relativePath), "utf8");
-    const ranges = nonCodeRanges(content);
-    for (const specifier of extractImportSpecifiers(content, ranges)) {
+    const content = await readSourceText(root, relativePath, textCache);
+    for (const specifier of getCachedImportSpecifiers(relativePath, content)) {
       if (!specifier.startsWith(".")) {
         continue;
       }
@@ -468,7 +563,7 @@ function tuiLayerName(tuiRelativePath) {
   return parts[0];
 }
 
-export async function checkCliLayerDag(root, files, add) {
+export async function checkCliLayerDag(root, files, add, textCache = null) {
   const tuiRootRel = "packages/cli/src/tui";
   const tuiRootAbs = path.join(root, tuiRootRel);
   const tuiFiles = sourceFilesForPackage(files, tuiRootRel);
@@ -493,9 +588,8 @@ export async function checkCliLayerDag(root, files, add) {
       edges.set(srcLayer, new Set());
     }
 
-    const content = await readFile(path.join(root, relativePath), "utf8");
-    const ranges = nonCodeRanges(content);
-    for (const specifier of extractImportSpecifiers(content, ranges)) {
+    const content = await readSourceText(root, relativePath, textCache);
+    for (const specifier of getCachedImportSpecifiers(relativePath, content)) {
       if (!specifier.startsWith(".")) {
         continue;
       }
@@ -542,7 +636,12 @@ export async function checkCliLayerDag(root, files, add) {
 
 const DUPLICATE_FUNCTION_MIN_LINES = 15;
 
-export async function checkDuplicateFunctions(root, files, add) {
+export async function checkDuplicateFunctions(
+  root,
+  files,
+  add,
+  textCache = null,
+) {
   const seen = new Map();
   const targets = [
     ...sourceFilesForPackage(files, "packages/core/src"),
@@ -550,35 +649,9 @@ export async function checkDuplicateFunctions(root, files, add) {
   ].sort();
 
   for (const relativePath of targets) {
-    const content = await readFile(path.join(root, relativePath), "utf8");
-    const sourceFile = ts.createSourceFile(
-      relativePath,
-      content,
-      ScriptTarget.Latest,
-      true,
-    );
-    for (const statement of sourceFile.statements) {
-      if (
-        !ts.isFunctionDeclaration(statement) ||
-        statement.body === undefined
-      ) {
-        continue;
-      }
-      const startLine =
-        sourceFile.getLineAndCharacterOfPosition(statement.getStart(sourceFile))
-          .line + 1;
-      const endLine =
-        sourceFile.getLineAndCharacterOfPosition(statement.getEnd()).line + 1;
-      if (endLine - startLine + 1 < DUPLICATE_FUNCTION_MIN_LINES) {
-        continue;
-      }
-      const normalized = statement.body
-        .getText(sourceFile)
-        .split(/\r?\n/u)
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0 && !line.startsWith("//"))
-        .join("\n");
-      const name = statement.name?.text ?? "<anonymous>";
+    const content = await readSourceText(root, relativePath, textCache);
+    const { duplicateFunctions } = ensureAstAnalysis(relativePath, content);
+    for (const { name, startLine, normalized } of duplicateFunctions) {
       const existing = seen.get(normalized);
       if (existing !== undefined && existing.path !== relativePath) {
         add(
@@ -593,15 +666,15 @@ export async function checkDuplicateFunctions(root, files, add) {
   }
 }
 
-export async function checkSourceImports(root, files, add) {
+export async function checkSourceImports(root, files, add, textCache = null) {
   for (const spec of PACKAGE_SPECS) {
     const packageRoot = path.join(root, spec.dir);
     const allowedInternal = new Set(spec.internal);
     const declaredDependencies = new Set([...spec.external, ...spec.internal]);
 
     for (const relativePath of sourceFilesForPackage(files, spec.dir)) {
-      const content = await readFile(path.join(root, relativePath), "utf8");
-      const ranges = nonCodeRanges(content);
+      const content = await readSourceText(root, relativePath, textCache);
+      const ranges = getCachedNonCodeRanges(relativePath, content);
       if (
         hasComputedModuleCall(
           content,
@@ -615,7 +688,10 @@ export async function checkSourceImports(root, files, add) {
           "computed import/require specifiers cannot be boundary-verified",
         );
       }
-      for (const specifier of extractImportSpecifiers(content, ranges)) {
+      for (const specifier of getCachedImportSpecifiers(
+        relativePath,
+        content,
+      )) {
         if (specifier.startsWith("node:")) {
           continue;
         }

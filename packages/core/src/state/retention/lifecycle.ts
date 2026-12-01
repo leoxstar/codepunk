@@ -1,9 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, promises as fs } from "node:fs";
+import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
   RetentionOperationSchema,
-  SCHEMA_VERSIONS,
   type RetentionOperation,
   validateSchema,
 } from "codepunk-protocol";
@@ -21,56 +20,28 @@ import {
 import { canonicalJson, sha256Bytes, sha256Text } from "../../platform/hash.ts";
 import { isInsidePath, normalizeAbsolute } from "../../platform/path.ts";
 import { readLock, staleLockReason } from "../session/index.ts";
+import {
+  NewerStateVersionError,
+  STATE_VERSION,
+  assertSupportedStateVersion,
+  initializeStateVersion,
+  readStateVersionInfo,
+  stateVersion,
+  type StateVersionInfo,
+} from "./state-version.ts";
 
-export const STATE_VERSION = SCHEMA_VERSIONS.stateHome;
+export {
+  NewerStateVersionError,
+  STATE_VERSION,
+  assertSupportedStateVersion,
+  initializeStateVersion,
+  readStateVersionInfo,
+  type StateVersionInfo,
+};
 
-/** Thrown when state-version.json records a version newer than this build (spec 0016 C2). */
-export class NewerStateVersionError extends Error {
-  readonly saved: number;
-  readonly supported: number;
-
-  constructor(saved: number) {
-    super(
-      `codepunk home state version ${saved} is newer than supported ${STATE_VERSION}; upgrade codepunk before running maintenance commands`,
-    );
-    this.name = "NewerStateVersionError";
-    this.saved = saved;
-    this.supported = STATE_VERSION;
-  }
-}
-
-export interface StateVersionInfo {
-  current: number;
-  supported: number;
-  newer: boolean;
-}
-
-export async function readStateVersionInfo(
-  homeInput: string,
-): Promise<StateVersionInfo> {
-  const current = await stateVersion(normalizeAbsolute(homeInput));
-  return { current, supported: STATE_VERSION, newer: current > STATE_VERSION };
-}
-
-export async function assertSupportedStateVersion(
-  homeInput: string,
-): Promise<void> {
-  const info = await readStateVersionInfo(homeInput);
-  if (info.newer) {
-    throw new NewerStateVersionError(info.current);
-  }
-}
 const BACKUP_DIR = "backups";
 const RETENTION_DIR = "retention";
 const DEFAULT_ROOTS = ["projects", "artifacts"];
-const LEGACY_STATE_ENTRIES = [
-  "projects",
-  "trust.json",
-  "workspace-trust.json",
-  "backups",
-  "retention",
-  "run",
-];
 
 export class RetentionLifecycleError extends Error {
   readonly code: string;
@@ -829,83 +800,6 @@ export interface MigrationStatus {
   current: number;
   target: number;
   required: boolean;
-}
-
-async function stateVersion(home: string): Promise<number> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(path.join(home, "state-version.json"), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      for (const entry of LEGACY_STATE_ENTRIES) {
-        if (existsSync(path.join(home, entry))) {
-          return 0;
-        }
-      }
-      return STATE_VERSION;
-    }
-    throw new Error(
-      `state-version.json could not be read (${
-        error instanceof Error ? error.message : String(error)
-      }); refusing to read or migrate this home`,
-    );
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    throw new Error(
-      `state-version.json is not valid JSON (${
-        error instanceof Error ? error.message : String(error)
-      }); refusing to read or migrate this home`,
-    );
-  }
-  const version =
-    parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)["version"]
-      : undefined;
-  // Spec 0016 C3: a persisted version that is not a non-negative integer
-  // must refuse instead of being silently treated as migratable.
-  if (
-    typeof version !== "number" ||
-    !Number.isInteger(version) ||
-    version < 0
-  ) {
-    throw new Error(
-      `state-version.json version is not a non-negative integer (found ${JSON.stringify(version)}); refusing to read or migrate this home`,
-    );
-  }
-  return version;
-}
-
-export async function initializeStateVersion(homeInput: string) {
-  const home = normalizeAbsolute(homeInput);
-  const statePath = path.join(home, "state-version.json");
-  if (existsSync(statePath)) {
-    return;
-  }
-  for (const entry of LEGACY_STATE_ENTRIES) {
-    if (existsSync(path.join(home, entry))) {
-      return;
-    }
-  }
-  await ensurePrivateDir(home);
-  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
-  try {
-    handle = await fs.open(statePath, "wx", 0o600);
-    await handle.writeFile(
-      `${JSON.stringify({ version: STATE_VERSION }, null, 2)}\n`,
-      "utf8",
-    );
-    await handle.sync();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      return;
-    }
-    throw error;
-  } finally {
-    await handle?.close().catch(() => undefined);
-  }
 }
 
 export async function checkMigration(

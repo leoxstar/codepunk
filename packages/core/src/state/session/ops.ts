@@ -5,32 +5,21 @@ import type {
   AgentState,
   SessionEvent,
   SessionHeader,
-  SessionMeta,
 } from "codepunk-protocol";
 import { recordHash, sha256Text } from "../../platform/hash.ts";
 import { normalizeAbsolute } from "../../platform/path.ts";
 import { redactOutputPreview } from "../../foundation/artifacts/index.ts";
 import { redactSecrets } from "../../shared/redact.ts";
 import {
+  formatSessionList,
+  listProjectSessions,
   listSessionIndex,
-  SessionLockedError,
-  SessionStore,
   type SessionIndexEntry,
-} from "./index.ts";
-import { archivedSessionIds } from "./operations.ts";
+  type SessionListEntry,
+} from "./listing.ts";
+import { SessionLockedError, SessionStore } from "./index.ts";
 
-export interface SessionListEntry {
-  id: string;
-  parent_session_id: string | null;
-  fork_entry_id: string | null;
-  created_at: string;
-  updated_at: string;
-  title: string | null;
-  pinned: boolean;
-  archived: boolean;
-  last_seq: number;
-  cwd: string;
-}
+export { formatSessionList, listProjectSessions, type SessionListEntry };
 
 const SESSION_TITLE_MAX_CHARS = 80;
 
@@ -117,45 +106,6 @@ function redact(value: string, home: string): { text: string; count: number } {
     redactHomeSubpath: true,
     style: "export",
   });
-}
-
-export async function listProjectSessions(
-  rootDir: string,
-  projectId: string,
-  options: { includeArchived?: boolean } = {},
-): Promise<SessionListEntry[]> {
-  const entries = await listSessionIndex(rootDir, projectId);
-  const archived = await archivedSessionIds(rootDir);
-  const output: SessionListEntry[] = [];
-  for (const entry of entries) {
-    if (archived.has(entry.sessionId) && options.includeArchived !== true) {
-      continue;
-    }
-    const metaPath = path.join(entry.path, "session-meta.json");
-    let meta: SessionMeta | null = null;
-    try {
-      meta = JSON.parse(await fs.readFile(metaPath, "utf8")) as SessionMeta;
-    } catch {
-      meta = null;
-    }
-    output.push({
-      id: entry.sessionId,
-      parent_session_id: entry.header.parent_session_id ?? null,
-      fork_entry_id: entry.header.fork_entry_id ?? null,
-      created_at: entry.header.created_at,
-      updated_at: meta?.updated_at ?? entry.header.created_at,
-      title: meta?.title ?? null,
-      pinned: meta?.pinned ?? false,
-      archived: archived.has(entry.sessionId),
-      last_seq: entry.lastSeq,
-      cwd: entry.header.cwd,
-    });
-  }
-  return output.sort(
-    (left, right) =>
-      Number(right.pinned) - Number(left.pinned) ||
-      Date.parse(right.updated_at) - Date.parse(left.updated_at),
-  );
 }
 
 export async function latestSession(
@@ -572,22 +522,4 @@ export async function exportSession(
       },
     },
   };
-}
-
-export function formatSessionList(
-  entries: readonly SessionListEntry[],
-): string {
-  if (entries.length === 0) {
-    return "No sessions.";
-  }
-  return entries
-    .map(
-      (entry) =>
-        `${entry.pinned ? "*" : " "} ${entry.id}  ${entry.updated_at}  ${entry.last_seq} events  ${entry.archived ? "[archived] " : ""}${entry.title ?? "(untitled)"}${
-          entry.parent_session_id === null
-            ? ""
-            : `  from ${entry.parent_session_id}`
-        }`,
-    )
-    .join("\n");
 }
