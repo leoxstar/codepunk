@@ -181,6 +181,14 @@ async function copyRepositoryToTemporaryDirectory() {
   });
   execFileSync("git", ["-C", productRoot, "init", "-q"]);
   execFileSync("git", ["-C", productRoot, "add", "-A"]);
+  execFileSync("git", [
+    "-C",
+    productRoot,
+    "add",
+    "-f",
+    "--",
+    "tests/fixtures/compat",
+  ]);
   await symlink(
     path.join(REPO_ROOT, "node_modules"),
     path.join(temporaryRoot, "node_modules"),

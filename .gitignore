@@ -8,6 +8,8 @@ coverage/
 
 # Local runtime state and user data
 .codepunk/
+!tests/fixtures/compat/**/.codepunk/
+!tests/fixtures/compat/**/.codepunk/**
 .deja/
 .pi/
 .pi/**
