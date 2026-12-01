@@ -19,7 +19,7 @@ import {
   resolveWindowsShell,
   SrtSandbox as SandboxProvider,
 } from "../../security/sandbox/index.ts";
-import { loadMcpTools, readMcpConfig } from "../../capabilities/mcp/index.ts";
+import { readMcpConfig } from "../../capabilities/mcp/config-store.ts";
 
 export type DoctorStatus = "ok" | "warn" | "error";
 
@@ -229,10 +229,83 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
         ? `Windows support requires Windows 10 x64 (build ${WINDOWS_MINIMUM_BUILD} or newer) or Windows 11 x64; this host reports ${arch} build ${windowsBuildNumber(platformVersion)}`
         : `${platform} is not currently supported; doctor must not report ready until the platform has real install, sandbox, TUI, and ACL evidence`,
   });
-  const shellIssue =
+  const pluginDirectory = path.join(options.paths.home, "extensions");
+  const inspectMcpDoctorCheck = async (): Promise<DoctorCheck> => {
+    try {
+      const servers = await readMcpConfig(options.paths);
+      if (servers.length === 0) {
+        return {
+          id: "mcp",
+          status: "ok",
+          message: "no user MCP servers configured",
+          hint: null,
+        };
+      }
+      const { loadMcpTools } = await import("../../capabilities/mcp/index.ts");
+      const bundle = await loadMcpTools({
+        paths: options.paths,
+        strict: false,
+      });
+      try {
+        const failed = bundle.failures;
+        return {
+          id: "mcp",
+          status: failed.length === 0 ? "ok" : "warn",
+          message:
+            failed.length === 0
+              ? `${bundle.servers.length} user MCP server(s) connected; tool calls are uncovered by the sandbox`
+              : `${failed.length} of ${servers.length} user MCP server(s) failed: ${failed
+                  .map((failure) => `${failure.server}: ${failure.message}`)
+                  .join("; ")}`,
+          hint:
+            failed.length === 0
+              ? null
+              : "run `codepunk mcp test` to see each server; startup will skip a failed server",
+        };
+      } finally {
+        await bundle.close();
+      }
+    } catch (error) {
+      return {
+        id: "mcp",
+        status: "error",
+        message: error instanceof Error ? error.message : String(error),
+        hint: "use user-scope ~/.codepunk/mcp.toml only",
+      };
+    }
+  };
+
+  const [
+    shellIssue,
+    sandboxIssue,
+    modelIssue,
+    rgBinary,
+    fdBinary,
+    mcpCheck,
+    projectIssue,
+    policyCheck,
+    pluginCount,
+  ] = await Promise.all([
     typeof options.shellProbe === "function"
-      ? await options.shellProbe()
-      : await defaultShellProbe(options.config, platform, environment);
+      ? options.shellProbe()
+      : defaultShellProbe(options.config, platform, environment),
+    typeof options.sandboxProbe === "function"
+      ? options.sandboxProbe()
+      : defaultSandboxProbe(options.paths, platform),
+    typeof options.modelProbe === "function"
+      ? options.modelProbe()
+      : defaultModelProbe(options.paths, options.config),
+    resolveSearchBinary("rg", environment),
+    resolveSearchBinary("fd", environment),
+    inspectMcpDoctorCheck(),
+    assertProjectConfigSafe(options.paths),
+    inspectPolicyDoctorCheck(options),
+    fs
+      .readdir(pluginDirectory)
+      .then((entries) => entries.length)
+      .catch(() => 0),
+  ]);
+
   if (platform === "win32") {
     checks.push({
       id: "tools.shell",
@@ -247,20 +320,12 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
           : "install the selected shell or set tools.shell=auto; codepunk does not fall back to cmd.exe",
     });
   }
-  const sandboxIssue =
-    typeof options.sandboxProbe === "function"
-      ? await options.sandboxProbe()
-      : await defaultSandboxProbe(options.paths, platform);
   checks.push({
     id: "srt",
     status: sandboxIssue === null ? "ok" : "error",
     message: sandboxIssue ?? "srt sandbox is available",
     hint: sandboxIssue === null ? null : sandboxFixHint(platform, sandboxIssue),
   });
-  const modelIssue =
-    typeof options.modelProbe === "function"
-      ? await options.modelProbe()
-      : await defaultModelProbe(options.paths, options.config);
   checks.push({
     id: "model",
     status: modelIssue === null ? "ok" : "error",
@@ -275,8 +340,10 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
           ? modelIssue
           : "run `codepunk setup` or `codepunk models list` and `codepunk models set <provider/model>`",
   });
-  for (const binaryName of ["rg", "fd"] as const) {
-    const binary = await resolveSearchBinary(binaryName, environment);
+  for (const [binaryName, binary] of [
+    ["rg", rgBinary],
+    ["fd", fdBinary],
+  ] as const) {
     checks.push({
       id: `search-${binaryName}`,
       status: binary === null ? "warn" : "ok",
@@ -285,63 +352,14 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
       hint: binary === null ? searchBinaryHint(platform, binaryName) : null,
     });
   }
-  try {
-    const servers = await readMcpConfig(options.paths);
-    if (servers.length === 0) {
-      checks.push({
-        id: "mcp",
-        status: "ok",
-        message: "no user MCP servers configured",
-        hint: null,
-      });
-    } else {
-      const bundle = await loadMcpTools({
-        paths: options.paths,
-        strict: false,
-      });
-      try {
-        const failed = bundle.failures;
-        checks.push({
-          id: "mcp",
-          status: failed.length === 0 ? "ok" : "warn",
-          message:
-            failed.length === 0
-              ? `${bundle.servers.length} user MCP server(s) connected; tool calls are uncovered by the sandbox`
-              : `${failed.length} of ${servers.length} user MCP server(s) failed: ${failed
-                  .map((failure) => `${failure.server}: ${failure.message}`)
-                  .join("; ")}`,
-          hint:
-            failed.length === 0
-              ? null
-              : "run `codepunk mcp test` to see each server; startup will skip a failed server",
-        });
-      } finally {
-        await bundle.close();
-      }
-    }
-  } catch (error) {
-    checks.push({
-      id: "mcp",
-      status: "error",
-      message: error instanceof Error ? error.message : String(error),
-      hint: "use user-scope ~/.codepunk/mcp.toml only",
-    });
-  }
-  const projectIssue = await assertProjectConfigSafe(options.paths);
+  checks.push(mcpCheck);
   checks.push({
     id: "project-config",
     status: projectIssue === null ? "ok" : "error",
     message: projectIssue ?? "project .codepunk directory is local and safe",
     hint: projectIssue === null ? null : "fix ownership or symlink state first",
   });
-  checks.push(await inspectPolicyDoctorCheck(options));
-  const pluginDirectory = path.join(options.paths.home, "extensions");
-  let pluginCount = 0;
-  try {
-    pluginCount = (await fs.readdir(pluginDirectory)).length;
-  } catch {
-    pluginCount = 0;
-  }
+  checks.push(policyCheck);
   checks.push({
     id: "plugins",
     status:

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { redactOutputPreview } from "../../foundation/artifacts/index.ts";
-import { readMcpConfig } from "../../capabilities/mcp/index.ts";
+import { readMcpConfig } from "../../capabilities/mcp/config-store.ts";
 import { McpAuthStore } from "../../capabilities/mcp/auth.ts";
 import type { ProjectPaths } from "../../platform/paths.ts";
 import { listUserPluginFiles } from "../plugin/index.ts";

@@ -274,15 +274,15 @@ export {
   removeSkill,
   type SkillBundle,
 } from "./capabilities/skills/index.ts";
+export { loadMcpTools } from "./capabilities/mcp/index.ts";
 export {
-  loadMcpTools,
   mcpUsesAuthorizationHeader,
   readMcpConfig,
   removeMcpServer,
   writeMcpServer,
   type McpServerConfig,
   type McpServerInput,
-} from "./capabilities/mcp/index.ts";
+} from "./capabilities/mcp/config-store.ts";
 export {
   McpAuthStore,
   loginMcpServer,
