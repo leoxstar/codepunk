@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,15 +72,22 @@ async function main() {
     __BUILD_COMMIT__: JSON.stringify(buildCommit),
   };
 
+  rmSync(path.join(CLI_DIR, "dist", "chunks"), {
+    recursive: true,
+    force: true,
+  });
+
   await esbuild.build({
     entryPoints: [path.join(CLI_DIR, "src", "index.ts")],
     bundle: true,
+    splitting: true,
     platform: "node",
     format: "esm",
     target: "node22",
     sourcemap: true,
     allowOverwrite: true,
-    outfile: path.join(CLI_DIR, "dist", "index.js"),
+    outdir: path.join(CLI_DIR, "dist"),
+    chunkNames: "chunks/[name]-[hash]",
     banner: {
       js: "import { createRequire as __nodeCreateRequire } from 'node:module'; const require = __nodeCreateRequire(import.meta.url);",
     },

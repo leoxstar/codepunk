@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import type {
@@ -52,11 +53,18 @@ interface PendingRequest {
 }
 
 function childEntry(): string {
-  const url = new URL(
-    import.meta.url.endsWith(".ts") ? "./host-child.ts" : "./host-child.js",
-    import.meta.url,
-  );
-  return fileURLToPath(url);
+  const filename = import.meta.url.endsWith(".ts")
+    ? "host-child.ts"
+    : "host-child.js";
+  const direct = fileURLToPath(new URL(`./${filename}`, import.meta.url));
+  if (existsSync(direct)) {
+    return direct;
+  }
+  const parent = fileURLToPath(new URL(`../${filename}`, import.meta.url));
+  if (existsSync(parent)) {
+    return parent;
+  }
+  return direct;
 }
 
 function pluginEnv(

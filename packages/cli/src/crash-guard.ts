@@ -1,4 +1,4 @@
-import { ConfigError } from "codepunk-core";
+import { ConfigError } from "codepunk-protocol";
 
 export type FatalCleanup = () => Promise<void> | void;
 

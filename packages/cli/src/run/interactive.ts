@@ -1,4 +1,3 @@
-import { fileURLToPath } from "node:url";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import {
   createRuntime,
@@ -8,7 +7,11 @@ import {
 } from "codepunk-core";
 import type { CliOptions } from "../args/options.ts";
 import { preparedConfigOverrides } from "../args/overrides.ts";
-import { formatBuildLabel, inspectCliBuild } from "../build-info.ts";
+import {
+  formatBuildLabel,
+  inspectCliBuild,
+  resolveCliEntryPath,
+} from "../build-info.ts";
 import { registerFatalCleanup } from "../crash-guard.ts";
 import { CodepunkTerminal } from "../branded-terminal.ts";
 import { ResumeHint } from "../exit-hint.ts";
@@ -434,7 +437,7 @@ export async function runTui(
     ready: false,
     shuttingDown: false,
     hostCommands: new Set(),
-    childHostArgv: [process.execPath, fileURLToPath(import.meta.url)],
+    childHostArgv: [process.execPath, resolveCliEntryPath(import.meta.url)],
     resumeHint: new ResumeHint(),
   };
   const subagentExecutor = tui.createTuiSubagentExecutor(state);

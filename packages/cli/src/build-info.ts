@@ -14,10 +14,43 @@ export { UNPUBLISHED_VERSION };
  * `install` needs the local version to name the package it would fetch, and a
  * full build inspection would be wasted work there.
  */
+function resolveCliRoot(modulePath: string): {
+  cliRoot: string;
+  entryPath: string;
+} {
+  let cursor = path.dirname(modulePath);
+  for (;;) {
+    const base = path.basename(cursor);
+    if (base === "dist" || base === "src") {
+      const ext = base === "src" ? ".ts" : ".js";
+      return {
+        cliRoot: path.dirname(cursor),
+        entryPath: path.join(cursor, `index${ext}`),
+      };
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      const extension = path.extname(modulePath);
+      const entryPath = path.join(
+        path.dirname(modulePath),
+        `index${extension}`,
+      );
+      return { cliRoot: path.dirname(path.dirname(entryPath)), entryPath };
+    }
+    cursor = parent;
+  }
+}
+
+export function resolveCliEntryPath(
+  entryUrl: string = import.meta.url,
+): string {
+  return resolveCliRoot(fileURLToPath(entryUrl)).entryPath;
+}
+
 export async function readCliVersion(
   entryUrl: string = import.meta.url,
 ): Promise<string> {
-  const cliRoot = path.dirname(path.dirname(fileURLToPath(entryUrl)));
+  const { cliRoot } = resolveCliRoot(fileURLToPath(entryUrl));
   try {
     const packageJson = JSON.parse(
       await fs.readFile(path.join(cliRoot, "package.json"), "utf8"),
@@ -144,9 +177,7 @@ export async function inspectCliBuild(
   options: { startedAtMs?: number } = {},
 ): Promise<CliBuildInfo> {
   const currentModule = fileURLToPath(entryUrl);
-  const extension = path.extname(currentModule);
-  const entryPath = path.join(path.dirname(currentModule), `index${extension}`);
-  const cliRoot = path.dirname(path.dirname(entryPath));
+  const { cliRoot, entryPath } = resolveCliRoot(currentModule);
   const repositoryRoot = path.dirname(path.dirname(cliRoot));
   let version: string = UNPUBLISHED_VERSION;
   try {

@@ -1,4 +1,4 @@
-import { WORKSPACE_TRUST_RESOURCE_KINDS } from "codepunk-core";
+import { WORKSPACE_TRUST_RESOURCE_KINDS } from "codepunk-protocol";
 
 export function parseTrustConflicts(values: {
   trust?: boolean | undefined;

@@ -9,83 +9,94 @@ try {
   // Best effort only; startup must not fail because the cache is unusable.
 }
 
-import { ConfigError, verifyGuardedHostLaunch } from "codepunk-core";
+import { ConfigError } from "codepunk-protocol";
 import type { CliOptions } from "./args/options.ts";
 import { parseCli } from "./args/parse.ts";
 import { subcommandUsage, usage } from "./args/usage.ts";
 import { formatBuildIdentity, inspectCliBuild } from "./build-info.ts";
 import { installCrashGuards } from "./crash-guard.ts";
-import { commandAcp } from "./commands/acp.ts";
-import { commandAttest } from "./commands/attest.ts";
-import { commandCapabilities } from "./commands/capabilities.ts";
-import { commandCompletion } from "./commands/completion.ts";
-import { commandConfig } from "./commands/config.ts";
-import { commandDaemon } from "./commands/daemon.ts";
-import { commandDoctor } from "./commands/doctor.ts";
-import { commandExport } from "./commands/export.ts";
-import {
-  commandBackup,
-  commandGc,
-  commandMigrate,
-} from "./commands/maintenance.ts";
-import { commandMcp } from "./commands/mcp.ts";
-import { commandMemory } from "./commands/memory.ts";
-import { commandModels } from "./commands/models.ts";
-import { commandPackage } from "./commands/package.ts";
-import { commandPermissions } from "./commands/permissions.ts";
-import { commandPin } from "./commands/pin.ts";
-import { commandPlugins } from "./commands/plugins.ts";
-import { commandResume } from "./commands/resume.ts";
-import { commandSessions } from "./commands/sessions.ts";
-import { commandSetup } from "./commands/setup.ts";
-import { commandSign } from "./commands/sign.ts";
-import { commandSkills } from "./commands/skills.ts";
-import { commandTrust } from "./commands/trust.ts";
-import { commandView } from "./commands/view.ts";
-import { runPrint } from "./run/print.ts";
-import { readPrompt } from "./run/project.ts";
 
 const commandRunners: Record<string, (options: CliOptions) => Promise<number>> =
   {
-    gc: commandGc,
-    migrate: commandMigrate,
-    backup: commandBackup,
-    resume: commandResume,
-    sessions: commandSessions,
-    prune: commandSessions,
-    export: commandExport,
-    attest: commandAttest,
-    pin: commandPin,
-    sign: commandSign,
-    memory: commandMemory,
-    models: commandModels,
-    setup: commandSetup,
-    doctor: commandDoctor,
-    config: commandConfig,
-    permissions: commandPermissions,
-    permission: commandPermissions,
-    trust: commandTrust,
-    capabilities: commandCapabilities,
-    mcp: commandMcp,
-    skills: commandSkills,
-    plugins: commandPlugins,
-    daemon: commandDaemon,
-    view: commandView,
-    acp: () => commandAcp(),
-    completion: commandCompletion,
-    install: (options) => commandPackage(options, "install"),
-    upgrade: (options) => commandPackage(options, "upgrade"),
-    uninstall: (options) => commandPackage(options, "uninstall"),
+    gc: async (options) =>
+      (await import("./commands/maintenance.ts")).commandGc(options),
+    migrate: async (options) =>
+      (await import("./commands/maintenance.ts")).commandMigrate(options),
+    backup: async (options) =>
+      (await import("./commands/maintenance.ts")).commandBackup(options),
+    resume: async (options) =>
+      (await import("./commands/resume.ts")).commandResume(options),
+    sessions: async (options) =>
+      (await import("./commands/sessions.ts")).commandSessions(options),
+    prune: async (options) =>
+      (await import("./commands/sessions.ts")).commandSessions(options),
+    export: async (options) =>
+      (await import("./commands/export.ts")).commandExport(options),
+    attest: async (options) =>
+      (await import("./commands/attest.ts")).commandAttest(options),
+    pin: async (options) =>
+      (await import("./commands/pin.ts")).commandPin(options),
+    sign: async (options) =>
+      (await import("./commands/sign.ts")).commandSign(options),
+    memory: async (options) =>
+      (await import("./commands/memory.ts")).commandMemory(options),
+    models: async (options) =>
+      (await import("./commands/models.ts")).commandModels(options),
+    setup: async (options) =>
+      (await import("./commands/setup.ts")).commandSetup(options),
+    doctor: async (options) =>
+      (await import("./commands/doctor.ts")).commandDoctor(options),
+    config: async (options) =>
+      (await import("./commands/config.ts")).commandConfig(options),
+    permissions: async (options) =>
+      (await import("./commands/permissions.ts")).commandPermissions(options),
+    permission: async (options) =>
+      (await import("./commands/permissions.ts")).commandPermissions(options),
+    trust: async (options) =>
+      (await import("./commands/trust.ts")).commandTrust(options),
+    capabilities: async (options) =>
+      (await import("./commands/capabilities.ts")).commandCapabilities(options),
+    mcp: async (options) =>
+      (await import("./commands/mcp.ts")).commandMcp(options),
+    skills: async (options) =>
+      (await import("./commands/skills.ts")).commandSkills(options),
+    plugins: async (options) =>
+      (await import("./commands/plugins.ts")).commandPlugins(options),
+    daemon: async (options) =>
+      (await import("./commands/daemon.ts")).commandDaemon(options),
+    view: async (options) =>
+      (await import("./commands/view.ts")).commandView(options),
+    acp: async () => (await import("./commands/acp.ts")).commandAcp(),
+    completion: async (options) =>
+      (await import("./commands/completion.ts")).commandCompletion(options),
+    install: async (options) =>
+      (await import("./commands/package.ts")).commandPackage(
+        options,
+        "install",
+      ),
+    upgrade: async (options) =>
+      (await import("./commands/package.ts")).commandPackage(
+        options,
+        "upgrade",
+      ),
+    uninstall: async (options) =>
+      (await import("./commands/package.ts")).commandPackage(
+        options,
+        "uninstall",
+      ),
   };
 
 async function main(argv: string[]): Promise<number> {
   const options = parseCli(argv);
   const command = options.positionals[0];
   if (options.guardedHostLaunch) {
+    const { verifyGuardedHostLaunch } = await import("codepunk-core");
     verifyGuardedHostLaunch();
   }
   if (options.version) {
-    process.stdout.write(`${formatBuildIdentity(await inspectCliBuild())}\n`);
+    process.stdout.write(
+      `${formatBuildIdentity(await inspectCliBuild(import.meta.url))}\n`,
+    );
     return 0;
   }
   if (options.help) {
@@ -100,6 +111,7 @@ async function main(argv: string[]): Promise<number> {
   if (command !== undefined && Object.hasOwn(commandRunners, command)) {
     return commandRunners[command]!(options);
   }
+  const { readPrompt } = await import("./run/project.ts");
   const prompt = await readPrompt(options.positionals);
   const usePrint = options.print || process.stdin.isTTY !== true;
   if (options.jsonSchema !== undefined && !usePrint) {
@@ -111,6 +123,7 @@ async function main(argv: string[]): Promise<number> {
     if (prompt === null) {
       throw new Error("print mode requires a prompt or piped stdin");
     }
+    const { runPrint } = await import("./run/print.ts");
     return runPrint(options, prompt);
   }
   const { runTui } = await import("./run/interactive.ts");

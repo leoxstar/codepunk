@@ -1,5 +1,8 @@
-import { DAEMON_SCOPES } from "codepunk-protocol";
-import { APPROVAL_MODE_NAMES, PERMISSION_PROFILE_NAMES } from "codepunk-core";
+import {
+  APPROVAL_MODES as APPROVAL_MODE_NAMES,
+  DAEMON_SCOPES,
+  PERMISSION_PROFILE_NAMES,
+} from "codepunk-protocol";
 import { COMPLETION_SHELLS } from "../completion.ts";
 
 function usageNavigation(): string[] {

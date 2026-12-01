@@ -41,6 +41,40 @@ export const CORE_TOOL_NAMES = [
 ] as const;
 export type CoreToolName = (typeof CORE_TOOL_NAMES)[number];
 
+export const PERMISSION_PROFILE_NAMES = [
+  "read-only",
+  "standard",
+  "auto",
+  "auto-approve",
+  "full-access",
+] as const;
+export type PermissionProfileValue = (typeof PERMISSION_PROFILE_NAMES)[number];
+
+export function isPermissionProfile(
+  value: string,
+): value is PermissionProfileValue {
+  return (PERMISSION_PROFILE_NAMES as readonly string[]).includes(value);
+}
+
+export const WORKSPACE_TRUST_RESOURCE_KINDS = [
+  "config",
+  "policy",
+  "skills",
+  "instructions",
+] as const;
+export type WorkspaceTrustResourceKindValue =
+  (typeof WORKSPACE_TRUST_RESOURCE_KINDS)[number];
+
+export class ConfigError extends Error {
+  readonly key: string | null;
+
+  constructor(message: string, key: string | null = null) {
+    super(message);
+    this.name = "ConfigError";
+    this.key = key;
+  }
+}
+
 export const ApprovalModeSchema = Type.Union([
   Type.Literal("ask"),
   Type.Literal("deny"),

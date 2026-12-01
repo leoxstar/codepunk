@@ -1,15 +1,16 @@
 import { parseArgs } from "node:util";
-import { DAEMON_SCOPES, type DaemonScope } from "codepunk-protocol";
 import {
-  APPROVAL_MODE_NAMES,
+  APPROVAL_MODES as APPROVAL_MODE_NAMES,
   ConfigError,
+  DAEMON_SCOPES,
   PERMISSION_PROFILE_NAMES,
   WORKSPACE_TRUST_RESOURCE_KINDS,
   isPermissionProfile,
-  type FilesystemMode,
-  type PermissionProfile,
-  type WorkspaceTrustResourceKind,
-} from "codepunk-core";
+  type DaemonScope,
+  type FilesystemModeValue as FilesystemMode,
+  type PermissionProfileValue as PermissionProfile,
+  type WorkspaceTrustResourceKindValue as WorkspaceTrustResourceKind,
+} from "codepunk-protocol";
 import type { CliOptions } from "./options.ts";
 import { parseTrustConflicts, parseTrustFlags } from "./parse-trust.ts";
 
