@@ -4,7 +4,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkRepository } from "../scripts/check-repo.mjs";
-import { CORE_SOURCE_FILE_LIMIT } from "../scripts/checks/shared.mjs";
+import {
+  CORE_FUNCTION_LIMIT,
+  CORE_SOURCE_FILE_LIMIT,
+} from "../scripts/checks/shared.mjs";
 import { importCore } from "./support/core.mjs";
 import { withTempDirectory } from "./support/helpers.mjs";
 
@@ -77,6 +80,31 @@ test("checkRepository core.size negative control rejects >CORE_SOURCE_FILE_LIMIT
     assert.match(
       coreSizeFinding.message,
       new RegExp(`${overLimit} lines; limit is ${CORE_SOURCE_FILE_LIMIT}`, "u"),
+    );
+  });
+});
+
+test("checkRepository core.size negative control rejects >CORE_FUNCTION_LIMIT core functions", async () => {
+  await withTempDirectory("codepunk-core-fn-size-gate-", async (tempRoot) => {
+    const coreDir = path.join(tempRoot, "packages", "core", "src");
+    await fs.mkdir(coreDir, { recursive: true });
+    const bodyLines = Array.from(
+      { length: CORE_FUNCTION_LIMIT + 3 },
+      (_, idx) => `  sum += ${idx};`,
+    ).join("\n");
+    const source = `export function oversizedFunction() {\n  let sum = 0;\n${bodyLines}\n  return sum;\n}\n`;
+    await fs.writeFile(path.join(coreDir, "oversized-fn.ts"), source, "utf8");
+
+    const result = await checkRepository({ root: tempRoot });
+    const coreSizeFinding = result.errors.find(
+      (err) =>
+        err.rule === "core.size" &&
+        err.path === "packages/core/src/oversized-fn.ts" &&
+        err.message.includes(`limit is ${CORE_FUNCTION_LIMIT}`),
+    );
+    assert.ok(
+      coreSizeFinding,
+      `expected core.size function finding, got: ${JSON.stringify(result.errors)}`,
     );
   });
 });

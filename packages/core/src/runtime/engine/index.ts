@@ -1,83 +1,12 @@
-import { promises as fs } from "node:fs";
-import path from "node:path";
-import { type HookEvidence } from "codepunk-protocol";
+import type { HookEvidence } from "codepunk-protocol";
 import { createPiHost, type PiHost } from "../adapters/pi/index.ts";
-import { ApprovalBroker } from "../../security/approval/index.ts";
-import {
-  AutonomyController,
-  type AutonomyRegistration,
-  type ScopedRule,
-} from "../../security/autonomy/index.ts";
-import { HookRunner } from "../../capabilities/hooks/hooks.ts";
-import {
-  CheckpointStore,
-  ShadowGitStore,
-} from "../../state/checkpoints/index.ts";
-import {
-  ConfigError,
-  loadConfig,
-  piSettings,
-} from "../../foundation/config/index.ts";
-import {
-  headlessLayer,
-  loadHeadlessPolicy,
-  loadPolicyFiles,
-  type HeadlessPolicy,
-} from "../../security/policy/loader.ts";
-import { loadScopedRules } from "../../security/autonomy/scoped-rules.ts";
-import { loadContext } from "../../state/context/index.ts";
+import { piSettings } from "../../foundation/config/index.ts";
 import { readEvidenceFile } from "../../foundation/evidence/index.ts";
-import {
-  emptyMcpBundle,
-  findProjectMcpConfigs,
-  loadMcpTools,
-  type McpBundle,
-  type McpServerStart,
-} from "../../capabilities/mcp/index.ts";
-import { MemoryManager } from "../../state/memory/index.ts";
 import { isFallbackModel } from "../../state/model/fallback.ts";
-import {
-  ModelError,
-  openModelRuntime,
-  resolveConfiguredModel,
-  resolveFallbackContextWindow,
-  summarizeSessionModelUsage,
-} from "../../state/model/index.ts";
-import {
-  filesystemFullStartupIssue,
-  shellUnavailableReason,
-} from "../../security/permissions/index.ts";
+import { summarizeSessionModelUsage } from "../../state/model/index.ts";
+import { shellUnavailableReason } from "../../security/permissions/index.ts";
 import { createUlid } from "../../platform/hash.ts";
-import { relativeDisplayPath } from "../../platform/path.ts";
-import {
-  assertProjectConfigSafe,
-  ensureCodepunkHome,
-  ensureProjectConfigDir,
-  ensureProjectRegistration,
-  findDeliveryRoot,
-  projectPaths,
-  resolveAdditionalWorkspaceRoots,
-} from "../../platform/paths.ts";
-import {
-  loadIsolatedPluginBundle,
-  type IsolatedPluginBundle,
-} from "../plugin/runtime-bridge.ts";
-import { initializeStateVersion } from "../../state/retention/lifecycle.ts";
-import {
-  DeferredActionReviewer,
-  resolveActionReviewer,
-  type ActionReviewer,
-} from "../reviewer/index.ts";
-import { resolveWindowsShell } from "../../security/sandbox/index.ts";
-import { isBenignTailEventKind } from "../../state/session/index.ts";
-import {
-  loadSkills,
-  type SkillBundle,
-} from "../../capabilities/skills/index.ts";
-import {
-  resolveWorkspaceTrust,
-  skippedProjectResources,
-} from "../../foundation/trust/index.ts";
+import type { IsolatedPluginBundle } from "../plugin/runtime-bridge.ts";
 import {
   appendEvidenceIndex,
   deriveAndWriteVerdict,
@@ -88,6 +17,10 @@ import {
   readWorkState,
 } from "../../capabilities/work/index.ts";
 import {
+  bootstrapRuntimeWorkspace,
+  initializeRuntimeServices,
+} from "./bootstrap.ts";
+import {
   createRuntimeControls,
   recordPostHookStartupEvents,
   recordPreHookStartupEvents,
@@ -95,10 +28,6 @@ import {
 } from "./controls.ts";
 import {
   closePendingSandboxForStartupFailure,
-  effectiveTools,
-  openSession,
-  pathsHome,
-  sessionSelectorIssue,
   signStandalone,
   verifyHeadlessExec,
 } from "./helpers.ts";
@@ -145,518 +74,65 @@ export async function createRuntime(
   try {
     return await createRuntimeInner(options, startupCleanup, resourceCleanups);
   } catch (error) {
-    for (const cleanup of [...resourceCleanups].reverse()) {
-      await cleanup().catch(() => undefined);
-    }
     await closePendingSandboxForStartupFailure(startupCleanup);
+    for (let index = resourceCleanups.length - 1; index >= 0; index -= 1) {
+      await resourceCleanups[index]!().catch(() => undefined);
+    }
     throw error;
   }
 }
 
-async function createRuntimeInner(
-  options: RuntimeOptions,
-  startupCleanup: { current: (() => Promise<void>) | null },
-  resourceCleanups: Array<() => Promise<void>>,
-): Promise<CodepunkRuntime> {
-  const selectorIssue = sessionSelectorIssue(options);
-  if (selectorIssue !== null) {
-    throw new Error(selectorIssue);
-  }
-  const environment = options.environment ?? process.env;
-  const configOverrides = { ...(options.configOverrides ?? {}) };
-  const project = await findDeliveryRoot(options.cwd);
-  const home = pathsHome(options.environment);
-  const bare = options.bare === true;
-  const disableSkills = bare || options.disableSkills === true;
-  const disablePlugins = bare || options.disablePlugins === true;
-  const disableMcp = bare || options.disableMcp === true;
-  const additionalRoots = await resolveAdditionalWorkspaceRoots({
-    cwd: project.cwd,
-    primaryRoot: project.deliveryRoot,
-    codepunkHome: home,
-    directories: options.additionalDirs ?? [],
-  });
-  const paths = projectPaths(project, home, additionalRoots);
-  const workspaceTrust = await resolveWorkspaceTrust({
-    cwd: project.cwd,
-    root: project.deliveryRoot,
-    home: paths.home,
-    includeSkills: !disableSkills,
-    includeInstructions: !bare,
-    ...(options.projectTrust === undefined
-      ? {}
-      : {
-          override: options.projectTrust,
-          source: options.projectTrustSource ?? ("flag" as const),
-          savedPath: options.projectTrustSavedPath ?? null,
-        }),
-  });
-  const hooks = new HookRunner({
-    deliveryRoot: paths.deliveryRoot,
-    userHome: paths.home,
-    cwd: paths.cwd,
-    projectTrusted: workspaceTrust.grants.config,
-  });
-  const projectResourceRequested =
-    workspaceTrust.grants.config || workspaceTrust.grants.policy;
-  const projectConfigSafety = projectResourceRequested
-    ? await assertProjectConfigSafe(paths)
-    : "project config and policy are not trusted";
-  await initializeStateVersion(paths.home);
-  await ensureCodepunkHome(paths.home);
-  await ensureProjectRegistration(project, paths);
-  if (projectConfigSafety === null && projectResourceRequested) {
-    await ensureProjectConfigDir(paths);
-  }
-  const loadedConfig = await loadConfig(paths, environment, configOverrides, {
-    projectTrusted: workspaceTrust.grants.config,
-  });
-  const config = loadedConfig.config;
-  const windowsShell = await resolveWindowsShell(
-    config.tools.shell,
-    environment,
-  );
-  if (
-    process.platform === "win32" &&
-    windowsShell.kind !== "auto" &&
-    config.sandbox.mode !== "required"
-  ) {
-    throw new ConfigError(
-      `tools.shell=${windowsShell.kind} requires sandbox.mode=required on Windows`,
-      "tools.shell",
-    );
-  }
-  const disableContext = bare;
-  if (bare) {
-    config.memory.enabled = false;
-    loadedConfig.warnings.push(
-      "bare session: instruction files, skills, plugins, MCP servers, and memory are disabled",
-    );
-  } else {
-    if (disableSkills) {
-      loadedConfig.warnings.push(
-        "skills are disabled for this session by --no-skills",
-      );
-    }
-    if (disablePlugins) {
-      loadedConfig.warnings.push(
-        "user plugins are disabled for this session by --no-plugins",
-      );
-    }
-  }
-  if (
-    options.allowUnsandboxedShell === true &&
-    config.sandbox.mode !== "uncovered"
-  ) {
-    loadedConfig.warnings.push(
-      "--allow-unsandboxed-shell has no effect because sandbox mode is required; pass --sandbox uncovered to use an explicitly unsandboxed shell",
-    );
-  }
-  if (
-    options.allowFullFilesystem === true &&
-    config.autonomy.profile !== "ask"
-  ) {
-    throw new Error(
-      `full access requires autonomy=ask; persisted autonomy=${config.autonomy.profile} cannot be combined with --dangerously-bypass-approvals-and-sandbox. Run codepunk permissions autonomy ask before starting full access.`,
-    );
-  }
-  const filesystemIssue = filesystemFullStartupIssue(
-    config.filesystem.mode,
-    options.allowFullFilesystem === true,
-  );
-  if (filesystemIssue !== null) {
-    throw new Error(filesystemIssue);
-  }
-  const policy = await loadPolicyFiles(paths, {
-    projectTrusted: workspaceTrust.grants.policy,
-  });
-  loadedConfig.warnings.push(...policy.warnings);
-  const projectMcpFiles = await findProjectMcpConfigs(paths);
-  if (!workspaceTrust.grants.config) {
-    for (const projectMcpConfig of projectMcpFiles) {
-      loadedConfig.warnings.push(
-        `project MCP configuration ${relativeDisplayPath(
-          paths.deliveryRoot,
-          projectMcpConfig,
-        )} skipped because workspace config is not trusted`,
-      );
-    }
-  }
-  const skippedTrustResources = skippedProjectResources(workspaceTrust);
-  if (skippedTrustResources.length > 0) {
-    loadedConfig.warnings.push(
-      workspaceTrust.mode === "none"
-        ? `workspace is not trusted; skipped ${skippedTrustResources.join(
-            ", ",
-          )}. Run codepunk trust grant to trust ${workspaceTrust.root}.`
-        : `workspace trust is custom; skipped ${skippedTrustResources.join(
-            ", ",
-          )}. Run codepunk trust grant --resources <kinds> to change ${
-            workspaceTrust.root
-          }.`,
-    );
-  }
-  let headlessPolicy: HeadlessPolicy | null = null;
-  if (options.headlessPolicyPath !== undefined) {
-    headlessPolicy = await loadHeadlessPolicy(
-      options.headlessPolicyPath,
-      paths,
-    );
-  }
-  const memory = await MemoryManager.open({
-    paths,
-    enabled: config.memory.enabled,
-    maxTokens: config.memory.max_tokens,
-    defaultScope: config.memory.default_scope,
-    ...(options.now !== undefined ? { now: options.now } : {}),
-  });
-  const readOnly = config.autonomy.profile === "read-only";
-  if (disablePlugins && options.allowPlugins === true) {
-    throw new Error(
-      "plugins cannot be enabled when the session disables plugins",
-    );
-  }
-  if (readOnly && options.allowPlugins === true) {
-    throw new Error(
-      "plugins cannot be enabled in read-only mode; choose standard or pass a different autonomy profile",
-    );
-  }
-  const pluginsAllowed =
-    !disablePlugins &&
-    !readOnly &&
-    options.headless !== true &&
-    (options.allowPlugins === true || config.plugins.enabled === true);
-  const plugins = await loadIsolatedPluginBundle({
-    allowed: pluginsAllowed,
-    extensionDir: path.join(paths.home, "extensions"),
-    ...(options.now !== undefined ? { now: options.now } : {}),
-  });
-  const pluginState: { current: IsolatedPluginBundle } = { current: plugins };
-  resourceCleanups.push(async () => {
-    await pluginState.current.close();
-  });
-  for (const warning of plugins.summary.warnings) {
-    loadedConfig.warnings.push(warning);
-  }
-  for (const error of plugins.summary.errors) {
-    loadedConfig.warnings.push(`plugin skipped: ${error}`);
-  }
-  if (readOnly && config.plugins.enabled) {
-    loadedConfig.warnings.push(
-      "read-only autonomy does not load user plugins because plugin code runs outside the tool policy",
-    );
-  }
-  const skills = disableSkills
-    ? { skills: [], block: "", warnings: [] }
-    : await loadSkills({
-        deliveryRoot: paths.deliveryRoot,
-        codepunkHome: paths.home,
-        projectTrusted: workspaceTrust.grants.skills,
-      });
-  const readableSkillFiles = skills.skills.map((skill) => skill.path);
-  const skillState: { current: SkillBundle } = { current: skills };
-  const writeSet =
-    headlessPolicy?.write ??
-    (policy.writeSet.length > 0 ? policy.writeSet : [paths.cwd]);
-  const writeSetWithAdditionalRoots = [
-    ...new Set([...writeSet, ...paths.additionalRoots]),
-  ];
-  if (
-    options.headless === true &&
-    config.autonomy.profile === "scoped" &&
-    config.approval.mode !== "deny"
-  ) {
-    throw new Error(
-      "scoped autonomy in headless mode requires approval=deny; unmatched commands fail closed",
-    );
-  }
-  if (options.headless === true && options.allowUnsandboxedShell === true) {
-    throw new Error("unsandboxed shell is never allowed in headless mode");
-  }
-  const autonomySource =
-    options.configOverrides?.autonomy !== undefined ||
-    options.configOverrides?.scopedRules !== undefined
-      ? "cli"
-      : config.autonomy.profile === "ask" &&
-          config.autonomy.scoped_rules === null
-        ? "default"
-        : "user-config";
-  let scopedRules: ScopedRule[] = [];
-  let scopedRulesSha256: string | null = null;
-  if (config.autonomy.profile === "scoped") {
-    const loaded = await loadScopedRules(config.autonomy.scoped_rules!, paths);
-    scopedRules = loaded.rules;
-    scopedRulesSha256 = loaded.rulesSha256;
-  }
-  const autonomyRegistration: AutonomyRegistration = {
-    profile: config.autonomy.profile,
-    source: autonomySource,
-    rules: scopedRules,
-    rulesSha256: scopedRulesSha256,
-  };
-  const autonomy = new AutonomyController(autonomyRegistration);
-
-  const initialRunId =
-    options.runId ?? createUlid(options.now?.() ?? new Date());
-  const hostRef: { current: PiHost | null } = { current: null };
-  const appendHookEvidence = async (evidence: HookEvidence): Promise<void> => {
-    if (hostRef.current === null) {
-      throw new Error("hook evidence cannot be written before the host exists");
-    }
-    await hostRef.current.recordEvent("hook/result", evidence);
-  };
-
-  const sandboxSetup = initializeRuntimeSandbox({
+function createRuntimePiHost(input: {
+  options: RuntimeOptions;
+  workspace: Awaited<ReturnType<typeof bootstrapRuntimeWorkspace>>;
+  initialized: Awaited<ReturnType<typeof initializeRuntimeServices>>;
+  sandboxSetup: ReturnType<typeof initializeRuntimeSandbox>;
+  initialRunId: string;
+  appendHookEvidence: (evidence: HookEvidence) => Promise<void>;
+  runEnded: (runId: string) => Promise<void>;
+}): Promise<PiHost> {
+  const {
     options,
+    workspace,
+    initialized,
+    sandboxSetup,
+    initialRunId,
+    appendHookEvidence,
+    runEnded,
+  } = input;
+  const {
     paths,
+    workspaceTrust,
+    hooks,
     config,
-    loadedConfig,
-    windowsShell,
-    writeSetWithAdditionalRoots,
-    hostRef,
-    getInitialRunId: () => initialRunId,
-    startupCleanup,
-  });
-
-  const modelRuntime = await openModelRuntime(paths);
-  let selectedModel = options.model;
-  if (selectedModel === undefined) {
-    try {
-      selectedModel = await resolveConfiguredModel(paths, config, modelRuntime);
-    } catch (error) {
-      if (!(
-        options.allowMissingModel === true && error instanceof ModelError
-      )) {
-        await closePendingSandboxForStartupFailure(startupCleanup);
-        await pluginState.current.close().catch(() => undefined);
-        throw error;
-      }
-      loadedConfig.warnings.push(error.message);
-    }
-  }
-  const reviewerReference = config.approval.reviewer_model;
-  const reviewerSeparator =
-    reviewerReference === null ? -1 : reviewerReference.indexOf("/");
-  const reviewerIdentity =
-    reviewerSeparator > 0
-      ? {
-          provider: reviewerReference!.slice(0, reviewerSeparator),
-          model: reviewerReference!.slice(reviewerSeparator + 1),
-        }
-      : selectedModel === undefined
-        ? {}
-        : { provider: selectedModel.provider, model: selectedModel.id };
-  const reviewer: ActionReviewer | null =
-    config.approval.reviewer === "model"
-      ? new DeferredActionReviewer({
-          ...reviewerIdentity,
-          resolve: () =>
-            resolveActionReviewer({
-              mode: config.approval.reviewer,
-              runtime: modelRuntime,
-              fallbackModel: selectedModel,
-              modelReference: config.approval.reviewer_model,
-              timeoutMs: config.approval.reviewer_timeout_ms,
-            }),
-        })
-      : null;
-
-  const session = await openSession(
-    options,
-    paths,
-    config.session.heartbeat_seconds * 1_000,
-    config.session.lease_seconds * 1_000,
-  );
-  const checkpoints = new CheckpointStore({
-    sessionDir: session.paths.sessionDir,
-    workspaceRoot: paths.deliveryRoot,
-    additionalRoots: paths.additionalRoots,
-    ...(options.now !== undefined ? { now: options.now } : {}),
-  });
-  const shadowGit = new ShadowGitStore({
-    sessionDir: session.paths.sessionDir,
-    workspaceRoot: paths.deliveryRoot,
-    ...(options.now !== undefined ? { now: options.now } : {}),
-  });
-  if (selectedModel === undefined && config.model.fallback.length > 0) {
-    loadedConfig.warnings.push(
-      "model fallback is ignored until a primary model is configured",
-    );
-  }
-  const mcpStarts: McpServerStart[] = [];
-  let mcp: McpBundle;
-  let mcpStatus: CodepunkRuntime["mcpStatus"] = "ready";
-  let mcpReady: Promise<void> = Promise.resolve();
-  let startDeferredMcp = false;
-  const mcpStartupWarnings: string[] = [];
-  const userMcpExists = await fs
-    .access(path.join(paths.home, "mcp.toml"))
-    .then(() => true)
-    .catch(() => false);
-  const hasMcpConfig =
-    userMcpExists ||
-    (workspaceTrust.grants.config && projectMcpFiles.length > 0);
-  const projectMcpTrusted = workspaceTrust.grants.config;
-  if (disableMcp) {
-    mcp = emptyMcpBundle();
-    mcpStatus = "skipped";
-    if (hasMcpConfig) {
-      loadedConfig.warnings.push(
-        `MCP is disabled by ${bare ? "--bare" : "--no-mcp"}; user MCP servers are not started in this session`,
-      );
-    }
-  } else if (selectedModel === undefined) {
-    mcp = emptyMcpBundle();
-    mcpStatus = "skipped";
-    if (hasMcpConfig) {
-      loadedConfig.warnings.push(
-        "MCP servers are not started because no model is selected; select a model with /model and run /reload in the TUI (or restart) to load MCP tools",
-      );
-    }
-  } else if (readOnly) {
-    mcp = emptyMcpBundle();
-    mcpStatus = "skipped";
-    if (hasMcpConfig) {
-      loadedConfig.warnings.push(
-        "read-only autonomy does not start MCP servers; leave read-only and run /reload in the TUI (or restart) to start them",
-      );
-    }
-  } else if (options.deferMcp === true && hasMcpConfig) {
-    mcp = emptyMcpBundle();
-    mcpStatus = "connecting";
-    startDeferredMcp = true;
-  } else {
-    try {
-      mcp = await loadMcpTools({
-        paths,
-        projectTrusted: projectMcpTrusted,
-        strict: false,
-        onServerStart: (start) => {
-          mcpStarts.push(start);
-        },
-      });
-    } catch (error) {
-      throw new Error(
-        `MCP startup failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    resourceCleanups.push(async () => {
-      await mcp.close();
-    });
-  }
-  for (const failure of mcp.failures) {
-    loadedConfig.warnings.push(
-      `MCP server ${failure.server} skipped: ${failure.message}`,
-    );
-  }
-  const settingsContextWindow =
-    selectedModel === undefined
-      ? undefined
-      : config.model.fallback.length === 0
-        ? selectedModel.contextWindow
-        : await resolveFallbackContextWindow(
-            paths,
-            config,
-            selectedModel,
-            modelRuntime,
-          );
-  const configuredContext = await loadContext({
-    cwd: paths.cwd,
-    deliveryRoot: paths.deliveryRoot,
-    codepunkHome: paths.home,
-    disabled: disableContext,
-    appendFiles: config.context.append_files.map((entry) => ({
-      path: entry,
-    })),
-    appendText: config.context.append,
-    replaceSystemPrompt: config.context.replace_system_prompt,
-    systemPromptFile: config.context.system_prompt_file,
-    projectTrusted: workspaceTrust.grants.instructions,
-  });
-  let state = await session.readAgentState().catch((error: unknown) => {
-    throw new Error(
-      `cannot read session state: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-  });
-  if (state !== null) {
-    const resumed = await session.resume().catch((error: unknown) => {
-      throw new Error(
-        `cannot resume session state: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    });
-    if (
-      resumed.uncommittedEvents.some(
-        (event) => !isBenignTailEventKind(event.kind),
-      )
-    ) {
-      throw new Error(
-        `session has ${resumed.uncommittedEvents.length} uncommitted event(s) after the last agent-state snapshot; refusing to resume with a stale model transcript. Export the session log and start a new session.`,
-      );
-    }
-    if (
-      resumed.uncommittedEvents.length > 0 &&
-      (resumed.state.entries === undefined ||
-        resumed.state.leaf_id === undefined)
-    ) {
-      throw new Error(
-        "session has benign uncommitted events but the agent-state entry tree is incomplete; refusing to resume without a complete Pi transcript",
-      );
-    }
-    state = resumed.state;
-  } else if (session.allEvents.length > 0) {
-    throw new Error(
-      "session has events but no agent-state.json; refusing to resume empty",
-    );
-  }
-
-  const ledger = new RunLedger(paths, session.sessionId, initialRunId);
-  await ledger.prepare(initialRunId);
-  const approval = new ApprovalBroker({
-    workspaceTrusted: workspaceTrust.trusted,
-  });
-  const interactiveApprovalChannel = options.approvalChannel ?? null;
-  if (config.approval.mode !== "deny" && interactiveApprovalChannel !== null) {
-    approval.registerChannel(interactiveApprovalChannel);
-  }
-  const layers = [...policy.layers];
-  if (headlessPolicy !== null) {
-    layers.push(headlessLayer(headlessPolicy));
-  }
-  const tools = effectiveTools(
-    config,
-    sandboxSetup.getSandbox(),
-    memory,
-    options.headless === true,
+    policy,
     headlessPolicy,
-  );
+    memory,
+    pluginState,
+    skills,
+    readableSkillFiles,
+    writeSetWithAdditionalRoots,
+    autonomy,
+  } = workspace;
+  const {
+    modelRuntime,
+    selectedModel,
+    reviewer,
+    session,
+    checkpoints,
+    shadowGit,
+    mcp,
+    settingsContextWindow,
+    configuredContext,
+    state,
+    ledger,
+    approval,
+    layers,
+    tools,
+  } = initialized;
   const sessionSandboxMode = config.sandbox.mode;
-  const runEnded = async (runId: string): Promise<void> => {
-    const evidence = await readEvidenceFile(
-      evidenceRunPath(paths, session.sessionId, runId),
-    );
-    if (evidence.records.length > 0) {
-      await appendEvidenceIndex(
-        paths,
-        session.sessionId,
-        runId,
-        evidence.records,
-      );
-      await deriveAndWriteVerdict({
-        paths,
-        sessionId: session.sessionId,
-        runId,
-        evidencePath: evidenceRunPath(paths, session.sessionId, runId),
-        events: session.allEvents,
-        ...(options.now !== undefined ? { now: options.now() } : {}),
-      });
-    }
-  };
 
-  const host: PiHost = await createPiHost({
+  return createPiHost({
     cwd: paths.cwd,
     workspaceRoot: paths.deliveryRoot,
     additionalRoots: paths.additionalRoots,
@@ -711,22 +187,22 @@ async function createRuntimeInner(
     maxToolOutputTokens: config.context.max_tool_output_tokens,
     truncation: config.context.truncation,
     truncationThreshold: config.context.truncation_threshold,
-    beforeToolHook: async (input) => {
-      await hooks.run("before_tool", input, appendHookEvidence);
+    beforeToolHook: async (hookInput) => {
+      await hooks.run("before_tool", hookInput, appendHookEvidence);
     },
-    afterToolHook: async (input) => {
-      await hooks.run("after_tool", input, appendHookEvidence);
+    afterToolHook: async (hookInput) => {
+      await hooks.run("after_tool", hookInput, appendHookEvidence);
     },
-    beforeStopHook: async (input) => {
-      await hooks.run("before_stop", input, appendHookEvidence);
+    beforeStopHook: async (hookInput) => {
+      await hooks.run("before_stop", hookInput, appendHookEvidence);
     },
     sessionStore: session,
     settings: piSettings(config, settingsContextWindow),
     enabledTools: tools,
     memory,
     autoMemorySummary: config.memory.auto_summary,
-    disableUserBash: plugins.summary.enabled,
-    extensionPaths: plugins.legacyExtensionPaths,
+    disableUserBash: pluginState.current.summary.enabled,
+    extensionPaths: pluginState.current.legacyExtensionPaths,
     ...(options.additionalExtensionFactories !== undefined
       ? { additionalExtensionFactories: options.additionalExtensionFactories }
       : {}),
@@ -761,14 +237,18 @@ async function createRuntimeInner(
     ...(headlessPolicy !== null
       ? {
           verifyExec: (argv: readonly string[], cwd: string) =>
-            verifyHeadlessExec(headlessPolicy!, argv, cwd),
+            verifyHeadlessExec(headlessPolicy, argv, cwd),
         }
       : {}),
     onRunStart: async (runId: string) => {
       await ledger.prepare(runId);
     },
     onRunEnd: runEnded,
-    extraTools: [...mcp.tools, ...mcp.resourceTools, ...plugins.tools],
+    extraTools: [
+      ...mcp.tools,
+      ...mcp.resourceTools,
+      ...pluginState.current.tools,
+    ],
     ...(options.questionChannel !== undefined
       ? { questionChannel: options.questionChannel }
       : {}),
@@ -776,6 +256,280 @@ async function createRuntimeInner(
       ? { subagentExecutor: options.subagentExecutor }
       : {}),
     ...(skills.block.length > 0 ? { extraInstruction: skills.block } : {}),
+  });
+}
+
+type RuntimeWorkspaceState = Awaited<
+  ReturnType<typeof bootstrapRuntimeWorkspace>
+>;
+type RuntimeServicesState = Awaited<
+  ReturnType<typeof initializeRuntimeServices>
+>;
+
+function assembleCodepunkRuntime(input: {
+  workspace: RuntimeWorkspaceState;
+  initialized: RuntimeServicesState;
+  sandboxSetup: ReturnType<typeof initializeRuntimeSandbox>;
+  host: PiHost;
+  primaryModel: PiHost["primaryModel"];
+  applyApprovalMode: ReturnType<
+    typeof createRuntimeControls
+  >["applyApprovalMode"];
+  planMode: ReturnType<typeof createRuntimeControls>["planMode"];
+  reloaders: ReturnType<typeof createRuntimeReloaders>;
+  appendHookEvidence: (evidence: HookEvidence) => Promise<void>;
+  getMcp: () => RuntimeServicesState["mcp"];
+  getMcpStatus: () => CodepunkRuntime["mcpStatus"];
+  getMcpReady: () => Promise<void>;
+  mcpStartupWarnings: string[];
+  markDisposed: () => void;
+}): CodepunkRuntime {
+  const {
+    workspace,
+    initialized,
+    sandboxSetup,
+    host,
+    primaryModel,
+    applyApprovalMode,
+    planMode,
+    reloaders,
+    appendHookEvidence,
+    getMcp,
+    getMcpStatus,
+    getMcpReady,
+    mcpStartupWarnings,
+    markDisposed,
+  } = input;
+  const {
+    project,
+    paths,
+    config,
+    configOverrides,
+    loadedConfig,
+    policy,
+    pluginState,
+    skillState,
+    bare,
+    disableContext,
+    disableSkills,
+    disablePlugins,
+    disableMcp,
+    workspaceTrust,
+    memory,
+    autonomy,
+    hooks,
+  } = workspace;
+  const { session, checkpoints, shadowGit, ledger, approval } = initialized;
+
+  return {
+    project,
+    paths,
+    config,
+    configOverrides,
+    loadedConfig,
+    policy,
+    get plugins() {
+      return pluginState.current.summary;
+    },
+    get skills() {
+      return skillState.current.skills;
+    },
+    isolation: {
+      bare,
+      context: disableContext,
+      skills: disableSkills,
+      plugins: disablePlugins,
+      mcp: disableMcp,
+      memory: bare,
+    },
+    get mcpServers() {
+      return getMcp().servers;
+    },
+    get mcpStatus() {
+      return getMcpStatus();
+    },
+    get mcpReady() {
+      return getMcpReady();
+    },
+    get mcpStartupWarnings() {
+      return mcpStartupWarnings;
+    },
+    workspaceTrust,
+    memory,
+    session,
+    checkpoints,
+    shadowGit,
+    ledger,
+    get sandbox() {
+      return sandboxSetup.getSandbox();
+    },
+    sandboxReady: sandboxSetup.runtimeSandboxReady,
+    async shellPreflightSettled() {
+      await sandboxSetup.shellPreflightSettled;
+    },
+    get shellPreflightIssue() {
+      return sandboxSetup.getShellPreflightIssue();
+    },
+    autonomy,
+    approval,
+    host,
+    primaryModel,
+    fallbackModels: host.fallbackModels,
+    runId: host.currentRunId,
+    evidencePath: ledger.filePath,
+    permissionSnapshot: {
+      filesystem: config.filesystem.mode,
+      readOnly: config.autonomy.profile === "read-only",
+      networkAllow: [...config.sandbox.network_allow],
+      networkDeny: [...config.sandbox.network_deny],
+    },
+    usage() {
+      const stats = host.session.getSessionStats();
+      return summarizeSessionModelUsage(session.allEvents, {
+        ...stats.tokens,
+        cost: stats.cost,
+      });
+    },
+    setApprovalMode: applyApprovalMode,
+    planMode,
+    ...reloaders,
+    async dispose() {
+      markDisposed();
+      let hookFailure: unknown = null;
+      const sandboxClosed = sandboxSetup.closePendingSandbox();
+      try {
+        await hooks.run(
+          "session_end",
+          {
+            session_id: session.sessionId,
+            cwd: paths.cwd,
+            project_id: paths.projectId,
+          },
+          appendHookEvidence,
+        );
+      } catch (error) {
+        hookFailure = error;
+      }
+      await pluginState.current.close().catch(() => undefined);
+      await getMcpReady().catch(() => undefined);
+      await getMcp().close();
+      autonomy.revoke();
+      await host
+        .recordEvent("autonomy/revoked", {
+          profile: autonomy.profile,
+          reason: "session_end",
+        })
+        .catch(() => undefined);
+      await host.dispose();
+      await sandboxClosed;
+      if (hookFailure !== null) {
+        throw hookFailure;
+      }
+    },
+  };
+}
+
+async function createRuntimeInner(
+  options: RuntimeOptions,
+  startupCleanup: { current: (() => Promise<void>) | null },
+  resourceCleanups: Array<() => Promise<void>>,
+): Promise<CodepunkRuntime> {
+  const workspace = await bootstrapRuntimeWorkspace(options, resourceCleanups);
+  const {
+    environment,
+    configOverrides,
+    disableSkills,
+    disablePlugins,
+    disableMcp,
+    paths,
+    workspaceTrust,
+    hooks,
+    loadedConfig,
+    config,
+    windowsShell,
+    readOnly,
+    pluginState,
+    skills,
+    readableSkillFiles,
+    skillState,
+    writeSetWithAdditionalRoots,
+    autonomy,
+  } = workspace;
+
+  const initialRunId =
+    options.runId ?? createUlid(options.now?.() ?? new Date());
+  const hostRef: { current: PiHost | null } = { current: null };
+  const appendHookEvidence = async (evidence: HookEvidence): Promise<void> => {
+    if (hostRef.current === null) {
+      throw new Error("hook evidence cannot be written before the host exists");
+    }
+    await hostRef.current.recordEvent("hook/result", evidence);
+  };
+
+  const sandboxSetup = initializeRuntimeSandbox({
+    options,
+    paths,
+    config,
+    loadedConfig,
+    windowsShell,
+    writeSetWithAdditionalRoots,
+    hostRef,
+    getInitialRunId: () => initialRunId,
+    startupCleanup,
+  });
+
+  const initialized = await initializeRuntimeServices({
+    options,
+    workspace,
+    sandboxSetup,
+    initialRunId,
+    startupCleanup,
+    resourceCleanups,
+  });
+  const {
+    session,
+    mcpStarts,
+    startDeferredMcp,
+    projectMcpTrusted,
+    ledger,
+    approval,
+    interactiveApprovalChannel,
+  } = initialized;
+  let mcp = initialized.mcp;
+  let mcpStatus: CodepunkRuntime["mcpStatus"] = initialized.mcpStatus;
+  let mcpReady: Promise<void> = Promise.resolve();
+  const mcpStartupWarnings: string[] = [];
+
+  const runEnded = async (runId: string): Promise<void> => {
+    const evidence = await readEvidenceFile(
+      evidenceRunPath(paths, session.sessionId, runId),
+    );
+    if (evidence.records.length > 0) {
+      await appendEvidenceIndex(
+        paths,
+        session.sessionId,
+        runId,
+        evidence.records,
+      );
+      await deriveAndWriteVerdict({
+        paths,
+        sessionId: session.sessionId,
+        runId,
+        evidencePath: evidenceRunPath(paths, session.sessionId, runId),
+        events: session.allEvents,
+        ...(options.now !== undefined ? { now: options.now() } : {}),
+      });
+    }
+  };
+
+  const host = await createRuntimePiHost({
+    options,
+    workspace,
+    initialized,
+    sandboxSetup,
+    initialRunId,
+    appendHookEvidence,
+    runEnded,
   });
   resourceCleanups.push(async () => {
     await host.dispose();
@@ -794,11 +548,7 @@ async function createRuntimeInner(
   };
   await wirePluginBundle(pluginState.current);
 
-  await recordPreHookStartupEvents({
-    host,
-    autonomy,
-    workspaceTrust,
-  });
+  await recordPreHookStartupEvents({ host, autonomy, workspaceTrust });
   try {
     await hooks.run(
       "session_start",
@@ -815,11 +565,8 @@ async function createRuntimeInner(
     await host.dispose().catch(() => undefined);
     throw error;
   }
-  await recordPostHookStartupEvents({
-    host,
-    skills,
-    mcpStarts,
-  });
+  await recordPostHookStartupEvents({ host, skills, mcpStarts });
+
   let runtimeDisposed = false;
   if (startDeferredMcp) {
     mcpReady = startDeferredMcpLoad({
@@ -889,111 +636,22 @@ async function createRuntimeInner(
     wirePluginBundle,
   });
 
-  const runtime: CodepunkRuntime = {
-    project,
-    paths,
-    config,
-    configOverrides,
-    loadedConfig,
-    policy,
-    get plugins() {
-      return pluginState.current.summary;
-    },
-    get skills() {
-      return skillState.current.skills;
-    },
-    isolation: {
-      bare,
-      context: disableContext,
-      skills: disableSkills,
-      plugins: disablePlugins,
-      mcp: disableMcp,
-      memory: bare,
-    },
-    get mcpServers() {
-      return mcp.servers;
-    },
-    get mcpStatus() {
-      return mcpStatus;
-    },
-    get mcpReady() {
-      return mcpReady;
-    },
-    get mcpStartupWarnings() {
-      return mcpStartupWarnings;
-    },
-    workspaceTrust,
-    memory,
-    session,
-    checkpoints,
-    shadowGit,
-    ledger,
-    get sandbox() {
-      return sandboxSetup.getSandbox();
-    },
-    sandboxReady: sandboxSetup.runtimeSandboxReady,
-    async shellPreflightSettled() {
-      await sandboxSetup.shellPreflightSettled;
-    },
-    get shellPreflightIssue() {
-      return sandboxSetup.getShellPreflightIssue();
-    },
-    autonomy,
-    approval,
+  return assembleCodepunkRuntime({
+    workspace,
+    initialized,
+    sandboxSetup,
     host,
     primaryModel,
-    fallbackModels: host.fallbackModels,
-    runId: host.currentRunId,
-    evidencePath: ledger.filePath,
-    permissionSnapshot: {
-      filesystem: config.filesystem.mode,
-      readOnly: config.autonomy.profile === "read-only",
-      networkAllow: [...config.sandbox.network_allow],
-      networkDeny: [...config.sandbox.network_deny],
-    },
-    usage() {
-      const stats = host.session.getSessionStats();
-      return summarizeSessionModelUsage(session.allEvents, {
-        ...stats.tokens,
-        cost: stats.cost,
-      });
-    },
-    setApprovalMode: applyApprovalMode,
+    applyApprovalMode,
     planMode,
-    ...reloaders,
-    async dispose() {
+    reloaders,
+    appendHookEvidence,
+    getMcp: () => mcp,
+    getMcpStatus: () => mcpStatus,
+    getMcpReady: () => mcpReady,
+    mcpStartupWarnings,
+    markDisposed: () => {
       runtimeDisposed = true;
-      let hookFailure: unknown = null;
-      const sandboxClosed = sandboxSetup.closePendingSandbox();
-      try {
-        await hooks.run(
-          "session_end",
-          {
-            session_id: session.sessionId,
-            cwd: paths.cwd,
-            project_id: paths.projectId,
-          },
-          appendHookEvidence,
-        );
-      } catch (error) {
-        hookFailure = error;
-      }
-      await pluginState.current.close().catch(() => undefined);
-      await mcpReady.catch(() => undefined);
-      await mcp.close();
-      autonomy.revoke();
-      await host
-        .recordEvent("autonomy/revoked", {
-          profile: autonomy.profile,
-          reason: "session_end",
-        })
-        .catch(() => undefined);
-      await host.dispose();
-      await sandboxClosed;
-      if (hookFailure !== null) {
-        throw hookFailure;
-      }
     },
-  };
-  return runtime;
+  });
 }

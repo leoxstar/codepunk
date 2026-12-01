@@ -67,6 +67,361 @@ const READ_ONLY_MASK: SubagentToolMask = {
   memory_search: false,
 };
 
+function buildChildHostArgv(input: {
+  options: SubagentHostOptions;
+  childSessionIdValue: string;
+  policyPath: string;
+  scopedRulesPath: string | null;
+  permissionMode: SubagentPermissionMode;
+  toolMask: SubagentToolMask;
+  shellAllowCount: number;
+  effectiveNetworkAllow: readonly string[];
+  effectiveNetworkDeny: readonly string[];
+  model: string | undefined;
+  thinking: string | undefined;
+  fallback: readonly string[] | undefined;
+}): string[] {
+  const {
+    options,
+    childSessionIdValue,
+    policyPath,
+    scopedRulesPath,
+    permissionMode,
+    toolMask,
+    shellAllowCount,
+    effectiveNetworkAllow,
+    effectiveNetworkDeny,
+    model,
+    thinking,
+    fallback,
+  } = input;
+  const trustOverride = options.workspaceTrustOverride;
+  const trustResourceKinds =
+    trustOverride === undefined ||
+    trustOverride === "trust" ||
+    trustOverride === "no-trust"
+      ? null
+      : Object.entries(trustOverride)
+          .filter(([, granted]) => granted)
+          .map(([kind]) => kind);
+  return [
+    ...options.hostArgv,
+    "--guarded-host-launch",
+    "--mode",
+    "json",
+    "--new-session-id",
+    childSessionIdValue,
+    "--parent-session-id",
+    options.parentSessionId,
+    "--headless-policy",
+    policyPath,
+    "--approval",
+    permissionMode === "read-only" || permissionMode === "scoped"
+      ? "deny"
+      : "allow",
+    "--sandbox",
+    "required",
+    "--filesystem",
+    "workspace",
+    "--autonomy",
+    permissionMode === "read-only"
+      ? "read-only"
+      : permissionMode === "scoped"
+        ? "scoped"
+        : "ask",
+    ...(scopedRulesPath === null ? [] : ["--scoped-rules", scopedRulesPath]),
+    "--tools",
+    enabledTools(toolMask, shellAllowCount > 0).join(","),
+    "--network-allow",
+    effectiveNetworkAllow.join(","),
+    "--network-deny",
+    effectiveNetworkDeny.join(","),
+    "--memory",
+    "false",
+    "--no-mcp",
+    "--no-plugins",
+    ...(options.additionalDirs ?? []).flatMap((directory) => [
+      "--add-dir",
+      directory,
+    ]),
+    ...(options.bare === true ? ["--bare"] : []),
+    ...(options.noSkills === true ? ["--no-skills"] : []),
+    ...(trustOverride === "trust" ? ["--trust"] : []),
+    ...(trustOverride === "no-trust" ? ["--no-trust"] : []),
+    ...(trustResourceKinds !== null && trustResourceKinds.length > 0
+      ? ["--trust-resources", trustResourceKinds.join(",")]
+      : []),
+    ...(trustResourceKinds !== null && trustResourceKinds.length === 0
+      ? ["--no-trust"]
+      : []),
+    ...(model !== undefined ? ["--model", model] : []),
+    ...(thinking !== undefined ? ["--thinking", thinking] : []),
+    ...(fallback !== undefined && fallback.length > 0
+      ? ["--model-fallback", fallback.join(",")]
+      : []),
+    ...(options.fallbackAllowCrossProvider === true ||
+    (fallback !== undefined && fallback.length > 0)
+      ? ["--fallback-allow-cross-provider"]
+      : []),
+    ...(options.profile?.systemPrompt !== undefined
+      ? ["--append-system-prompt", options.profile.systemPrompt]
+      : []),
+    "-p",
+  ];
+}
+
+async function executeGuardedChildProcess(input: {
+  options: SubagentHostOptions;
+  childSessionIdValue: string;
+  permissionMode: SubagentPermissionMode;
+  toolMask: SubagentToolMask;
+  shellAllow: readonly (readonly string[])[];
+  environment: NodeJS.ProcessEnv;
+  worktree: string;
+  worktreePath: string | null;
+  isolation: "worktree" | "shared";
+  baseCommit: string;
+  paths: ReturnType<typeof projectPaths>;
+  effectiveNetworkAllow: readonly string[];
+  effectiveNetworkDeny: readonly string[];
+  model: string | undefined;
+  thinking: string | undefined;
+  fallback: readonly string[] | undefined;
+  callerSignal: AbortSignal | undefined;
+  contextSignal: AbortSignal;
+  consumeToolCall: () => void;
+  setTranscriptPathForError: (transcriptPath: string) => void;
+}) {
+  const {
+    options,
+    childSessionIdValue,
+    permissionMode,
+    toolMask,
+    shellAllow,
+    environment,
+    worktree,
+    worktreePath,
+    isolation,
+    baseCommit,
+    paths,
+    effectiveNetworkAllow,
+    effectiveNetworkDeny,
+    model,
+    thinking,
+    fallback,
+    callerSignal,
+    contextSignal,
+    consumeToolCall,
+    setTranscriptPathForError,
+  } = input;
+  const temporaryRoot = await fs.mkdtemp(
+    path.join(os.tmpdir(), "codepunk-subagent-"),
+  );
+  try {
+    const shellRules =
+      permissionMode === "scoped"
+        ? await buildProfileShellRules(worktree, shellAllow, environment)
+        : [];
+    const policyPath = await writeChildPolicy(
+      temporaryRoot,
+      toolMask,
+      shellRules,
+    );
+    const scopedRulesPath =
+      permissionMode === "scoped"
+        ? await writeScopedRules(temporaryRoot, shellRules)
+        : null;
+    const token = randomBytes(16).toString("hex");
+    const argv = buildChildHostArgv({
+      options,
+      childSessionIdValue,
+      policyPath,
+      scopedRulesPath,
+      permissionMode,
+      toolMask,
+      shellAllowCount: shellAllow.length,
+      effectiveNetworkAllow,
+      effectiveNetworkDeny,
+      model,
+      thinking,
+      fallback,
+    });
+    const transcript = await createChildTranscript(paths, childSessionIdValue);
+    setTranscriptPathForError(transcript.path);
+    let transcriptError: Error | null = null;
+    transcript.stream.on("error", (error: Error) => {
+      transcriptError = error;
+    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawnGuardedHost({
+        argv,
+        cwd: worktree,
+        token,
+        stdin: options.prompt,
+        env: {
+          ...environment,
+          CODEPUNK_HOME: paths.home,
+          CODEPUNK_DEPTH: "1",
+          NO_COLOR: "1",
+        },
+      });
+    } catch (error) {
+      transcript.stream.destroy();
+      throw error;
+    }
+    child.stdout.pipe(transcript.stream);
+    const closeTranscript = async (): Promise<void> => {
+      if (!transcript.stream.destroyed && !transcript.stream.writableEnded) {
+        child.stdout.unpipe(transcript.stream);
+        transcript.stream.end();
+      }
+      await finished(transcript.stream).catch(() => undefined);
+    };
+    const childSignal =
+      callerSignal === undefined
+        ? contextSignal
+        : AbortSignal.any([callerSignal, contextSignal]);
+    const stderrChunks: Buffer[] = [];
+    let summary: string | null = null;
+    let sawToolExecution = false;
+    let budgetFailure: Error | null = null;
+    const lineReader = readline.createInterface({
+      input: child.stdout,
+      crlfDelay: Number.POSITIVE_INFINITY,
+    });
+    lineReader.on("error", () => undefined);
+    const linesDone = new Promise<void>((resolve) => {
+      lineReader.once("close", resolve);
+    });
+    lineReader.on("line", (line) => {
+      if (line.trim().length === 0) {
+        return;
+      }
+      let event: ChildJsonEvent;
+      try {
+        event = JSON.parse(line) as ChildJsonEvent;
+      } catch {
+        stderrChunks.push(
+          Buffer.from(`child emitted non-JSON output: ${line}\n`),
+        );
+        return;
+      }
+      const text = assistantText(event);
+      if (text !== null) {
+        summary = text;
+      }
+      if (
+        event.type === "message_update" &&
+        event.assistantMessageEvent?.type === "text_delta" &&
+        typeof event.assistantMessageEvent.delta === "string" &&
+        event.assistantMessageEvent.delta.length > 0
+      ) {
+        emitStreamEvent(options, {
+          type: "assistant_delta",
+          text: event.assistantMessageEvent.delta,
+        });
+      }
+      if (event.type === "tool_execution_start") {
+        sawToolExecution = true;
+        emitStreamEvent(options, {
+          type: "tool_start",
+          tool: typeof event.toolName === "string" ? event.toolName : "tool",
+        });
+        try {
+          consumeToolCall();
+        } catch (error) {
+          budgetFailure =
+            error instanceof Error ? error : new Error(String(error));
+          child.kill("SIGTERM");
+          const killTimer = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                // Process already exited.
+              }
+            }
+          }, 3_000);
+          killTimer.unref();
+          child.once("close", () => clearTimeout(killTimer));
+        }
+      }
+      if (event.type === "tool_execution_end") {
+        emitStreamEvent(options, {
+          type: "tool_end",
+          tool: typeof event.toolName === "string" ? event.toolName : "tool",
+          is_error: event.isError === true,
+          output: toolResultText(event).slice(0, 2_000),
+        });
+      }
+    });
+    let exitCode: number;
+    try {
+      exitCode = await waitForClose(child, stderrChunks, childSignal);
+    } catch (error) {
+      lineReader.close();
+      await linesDone;
+      await closeTranscript();
+      throw error;
+    }
+    lineReader.close();
+    await linesDone;
+    await closeTranscript();
+    if (budgetFailure !== null) {
+      throw budgetFailure;
+    }
+    if (exitCode !== 0) {
+      throw new ChildHostError(
+        "subagent.child_failed",
+        `child host exited ${exitCode}: ${Buffer.concat(stderrChunks)
+          .toString("utf8")
+          .trim()}`,
+      );
+    }
+    if (summary === null) {
+      throw new ChildHostError(
+        "subagent.child_output",
+        "child host completed without a final assistant message",
+      );
+    }
+    const evidence = await readChildEvidence(
+      paths,
+      childSessionIdValue,
+      sawToolExecution,
+    );
+    let changedFiles: number | null = isolation === "shared" ? 0 : null;
+    if (worktreePath !== null) {
+      try {
+        const status = await gitText(worktreePath, [
+          "status",
+          "--porcelain=v1",
+          "--untracked-files=all",
+        ]);
+        changedFiles = statusOutsideCodepunk(status)
+          .split("\n")
+          .filter((line) => line.trim().length > 0).length;
+      } catch {
+        changedFiles = null;
+      }
+    }
+    return {
+      summary,
+      evidence_head: evidence.evidenceHead ?? "",
+      raw_evidence_head: evidence.evidenceHead,
+      child_run_id: evidence.runId,
+      exit_code: exitCode,
+      child_evidence_path: evidence.evidencePath,
+      worktree: worktreePath,
+      base_commit: worktreePath === null ? null : baseCommit,
+      transcript_path: transcriptError === null ? transcript.path : null,
+      changed_files: changedFiles,
+    };
+  } finally {
+    await fs.rm(temporaryRoot, { recursive: true, force: true });
+  }
+}
+
 async function runChild(
   options: SubagentHostOptions,
   childSessionIdValue: string,
@@ -266,296 +621,49 @@ async function runChild(
     write_set: ["."],
     ...(options.budget !== undefined ? { budget: options.budget } : {}),
     async run(context) {
-      const temporaryRoot = await fs.mkdtemp(
-        path.join(os.tmpdir(), "codepunk-subagent-"),
-      );
-      try {
-        const shellRules =
-          permissionMode === "scoped"
-            ? await buildProfileShellRules(
-                context.worktree,
-                shellAllow,
-                environment,
-              )
-            : [];
-        const policyPath = await writeChildPolicy(
-          temporaryRoot,
-          toolMask,
-          shellRules,
-        );
-        const scopedRulesPath =
-          permissionMode === "scoped"
-            ? await writeScopedRules(temporaryRoot, shellRules)
-            : null;
-        const token = randomBytes(16).toString("hex");
-        const trustOverride = options.workspaceTrustOverride;
-        const trustResourceKinds =
-          trustOverride === undefined ||
-          trustOverride === "trust" ||
-          trustOverride === "no-trust"
-            ? null
-            : Object.entries(trustOverride)
-                .filter(([, granted]) => granted)
-                .map(([kind]) => kind);
-        const argv = [
-          ...options.hostArgv,
-          "--guarded-host-launch",
-          "--mode",
-          "json",
-          "--new-session-id",
-          childSessionIdValue,
-          "--parent-session-id",
-          options.parentSessionId,
-          "--headless-policy",
-          policyPath,
-          "--approval",
-          permissionMode === "read-only" || permissionMode === "scoped"
-            ? "deny"
-            : "allow",
-          "--sandbox",
-          "required",
-          "--filesystem",
-          "workspace",
-          "--autonomy",
-          permissionMode === "read-only"
-            ? "read-only"
-            : permissionMode === "scoped"
-              ? "scoped"
-              : "ask",
-          ...(scopedRulesPath === null
-            ? []
-            : ["--scoped-rules", scopedRulesPath]),
-          "--tools",
-          enabledTools(toolMask, shellAllow.length > 0).join(","),
-          "--network-allow",
-          effectiveNetworkAllow.join(","),
-          "--network-deny",
-          effectiveNetworkDeny.join(","),
-          "--memory",
-          "false",
-          "--no-mcp",
-          "--no-plugins",
-          ...(options.additionalDirs ?? []).flatMap((directory) => [
-            "--add-dir",
-            directory,
-          ]),
-          ...(options.bare === true ? ["--bare"] : []),
-          ...(options.noSkills === true ? ["--no-skills"] : []),
-          ...(trustOverride === "trust" ? ["--trust"] : []),
-          ...(trustOverride === "no-trust" ? ["--no-trust"] : []),
-          ...(trustResourceKinds !== null && trustResourceKinds.length > 0
-            ? ["--trust-resources", trustResourceKinds.join(",")]
-            : []),
-          ...(trustResourceKinds !== null && trustResourceKinds.length === 0
-            ? ["--no-trust"]
-            : []),
-          ...(model !== undefined ? ["--model", model] : []),
-          ...(thinking !== undefined ? ["--thinking", thinking] : []),
-          ...(fallback !== undefined && fallback.length > 0
-            ? ["--model-fallback", fallback.join(",")]
-            : []),
-          ...(options.fallbackAllowCrossProvider === true ||
-          (fallback !== undefined && fallback.length > 0)
-            ? ["--fallback-allow-cross-provider"]
-            : []),
-          ...(options.profile?.systemPrompt !== undefined
-            ? ["--append-system-prompt", options.profile.systemPrompt]
-            : []),
-          "-p",
-        ];
-        const transcript = await createChildTranscript(
-          paths,
-          childSessionIdValue,
-        );
-        transcriptPathForError = transcript.path;
-        let transcriptError: Error | null = null;
-        transcript.stream.on("error", (error: Error) => {
-          transcriptError = error;
-        });
-        let child: ChildProcessWithoutNullStreams;
-        try {
-          child = spawnGuardedHost({
-            argv,
-            cwd: worktree,
-            token,
-            stdin: options.prompt,
-            env: {
-              ...environment,
-              CODEPUNK_HOME: paths.home,
-              CODEPUNK_DEPTH: "1",
-              NO_COLOR: "1",
-            },
-          });
-        } catch (error) {
-          transcript.stream.destroy();
-          throw error;
-        }
-        child.stdout.pipe(transcript.stream);
-        const closeTranscript = async (): Promise<void> => {
-          if (
-            !transcript.stream.destroyed &&
-            !transcript.stream.writableEnded
-          ) {
-            child.stdout.unpipe(transcript.stream);
-            transcript.stream.end();
-          }
-          await finished(transcript.stream).catch(() => undefined);
-        };
-        // The wall-clock and tool-call budgets abort the Subagent controller,
-        // not the caller's signal. Kill the child process for either.
-        const stop = context.signal;
-        const childSignal =
-          signal === undefined ? stop : AbortSignal.any([signal, stop]);
-        const stderrChunks: Buffer[] = [];
-        let summary: string | null = null;
-        let sawToolExecution = false;
-        let budgetFailure: Error | null = null;
-        const lineReader = readline.createInterface({
-          input: child.stdout,
-          crlfDelay: Number.POSITIVE_INFINITY,
-        });
-        // A killed child can leave a pending read that fails on the stream.
-        // readline forwards input errors to the interface; the exit status
-        // collected below is the outcome that decides the run.
-        lineReader.on("error", () => undefined);
-        const linesDone = new Promise<void>((resolve) => {
-          lineReader.once("close", resolve);
-        });
-        lineReader.on("line", (line) => {
-          if (line.trim().length === 0) {
-            return;
-          }
-          let event: ChildJsonEvent;
-          try {
-            event = JSON.parse(line) as ChildJsonEvent;
-          } catch {
-            stderrChunks.push(
-              Buffer.from(`child emitted non-JSON output: ${line}\n`),
-            );
-            return;
-          }
-          const text = assistantText(event);
-          if (text !== null) {
-            summary = text;
-          }
-          if (
-            event.type === "message_update" &&
-            event.assistantMessageEvent?.type === "text_delta" &&
-            typeof event.assistantMessageEvent.delta === "string" &&
-            event.assistantMessageEvent.delta.length > 0
-          ) {
-            emitStreamEvent(options, {
-              type: "assistant_delta",
-              text: event.assistantMessageEvent.delta,
-            });
-          }
-          if (event.type === "tool_execution_start") {
-            sawToolExecution = true;
-            emitStreamEvent(options, {
-              type: "tool_start",
-              tool:
-                typeof event.toolName === "string" ? event.toolName : "tool",
-            });
-            try {
-              context.consumeToolCall();
-            } catch (error) {
-              budgetFailure =
-                error instanceof Error ? error : new Error(String(error));
-              child.kill("SIGTERM");
-              const killTimer = setTimeout(() => {
-                if (child.exitCode === null && child.signalCode === null) {
-                  try {
-                    child.kill("SIGKILL");
-                  } catch {
-                    // Process already exited.
-                  }
-                }
-              }, 3_000);
-              killTimer.unref();
-              child.once("close", () => clearTimeout(killTimer));
-            }
-          }
-          if (event.type === "tool_execution_end") {
-            emitStreamEvent(options, {
-              type: "tool_end",
-              tool:
-                typeof event.toolName === "string" ? event.toolName : "tool",
-              is_error: event.isError === true,
-              output: toolResultText(event).slice(0, 2_000),
-            });
-          }
-        });
-        let exitCode: number;
-        try {
-          exitCode = await waitForClose(child, stderrChunks, childSignal);
-        } catch (error) {
-          lineReader.close();
-          await linesDone;
-          await closeTranscript();
-          throw error;
-        }
-        lineReader.close();
-        await linesDone;
-        await closeTranscript();
-        if (budgetFailure !== null) {
-          throw budgetFailure;
-        }
-        if (exitCode !== 0) {
-          throw new ChildHostError(
-            "subagent.child_failed",
-            `child host exited ${exitCode}: ${Buffer.concat(stderrChunks)
-              .toString("utf8")
-              .trim()}`,
-          );
-        }
-        if (summary === null) {
-          throw new ChildHostError(
-            "subagent.child_output",
-            "child host completed without a final assistant message",
-          );
-        }
-        const evidence = await readChildEvidence(
-          paths,
-          childSessionIdValue,
-          sawToolExecution,
-        );
-        let changedFiles: number | null = isolation === "shared" ? 0 : null;
-        if (worktreePath !== null) {
-          try {
-            const status = await gitText(worktreePath, [
-              "status",
-              "--porcelain=v1",
-              "--untracked-files=all",
-            ]);
-            changedFiles = statusOutsideCodepunk(status)
-              .split("\n")
-              .filter((line) => line.trim().length > 0).length;
-          } catch {
-            changedFiles = null;
-          }
-        }
-        captured.value = {
-          child_run_id: evidence.runId,
-          exit_code: exitCode,
-          child_evidence_path: evidence.evidencePath,
-          evidence_head: evidence.evidenceHead,
-          transcript_path: transcriptError === null ? transcript.path : null,
-          changed_files: changedFiles,
-        };
-        return {
-          summary,
-          evidence_head: evidence.evidenceHead ?? "",
-          child_run_id: evidence.runId,
-          exit_code: exitCode,
-          child_evidence_path: evidence.evidencePath,
-          worktree: worktreePath,
-          base_commit: worktreePath === null ? null : baseCommit,
-          transcript_path: transcriptError === null ? transcript.path : null,
-          changed_files: changedFiles,
-        };
-      } finally {
-        await fs.rm(temporaryRoot, { recursive: true, force: true });
-      }
+      const outcome = await executeGuardedChildProcess({
+        options,
+        childSessionIdValue,
+        permissionMode,
+        toolMask,
+        shellAllow,
+        environment,
+        worktree: context.worktree,
+        worktreePath,
+        isolation,
+        baseCommit,
+        paths,
+        effectiveNetworkAllow,
+        effectiveNetworkDeny,
+        model,
+        thinking,
+        fallback,
+        callerSignal: signal,
+        contextSignal: context.signal,
+        consumeToolCall: () => context.consumeToolCall(),
+        setTranscriptPathForError: (transcriptPath) => {
+          transcriptPathForError = transcriptPath;
+        },
+      });
+      captured.value = {
+        child_run_id: outcome.child_run_id,
+        exit_code: outcome.exit_code,
+        child_evidence_path: outcome.child_evidence_path,
+        evidence_head: outcome.raw_evidence_head,
+        transcript_path: outcome.transcript_path,
+        changed_files: outcome.changed_files,
+      };
+      return {
+        summary: outcome.summary,
+        evidence_head: outcome.evidence_head,
+        child_run_id: outcome.child_run_id,
+        exit_code: outcome.exit_code,
+        child_evidence_path: outcome.child_evidence_path,
+        worktree: outcome.worktree,
+        base_commit: outcome.base_commit,
+        transcript_path: outcome.transcript_path,
+        changed_files: outcome.changed_files,
+      };
     },
   });
   let result;

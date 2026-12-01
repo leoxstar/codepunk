@@ -71,6 +71,52 @@ function canStartRegex(
  * Catches unclosed strings/comments/templates and mismatched delimiters without
  * executing code or emitting Node experimental warnings.
  */
+function scanRegexLiteral(
+  source: string,
+  state: { i: number; line: number; col: number },
+  advance: () => void,
+): FileDiagnostic | null {
+  const startLine = state.line;
+  const startCol = state.col;
+  advance();
+  let inClass = false;
+  let closed = false;
+  while (state.i < source.length) {
+    const c = source[state.i]!;
+    if (c === "\\") {
+      advance();
+      if (state.i < source.length) {
+        advance();
+      }
+      continue;
+    }
+    if (c === "\n") {
+      break;
+    }
+    if (c === "[") {
+      inClass = true;
+    } else if (c === "]") {
+      inClass = false;
+    } else if (c === "/" && !inClass) {
+      advance();
+      while (state.i < source.length && /[a-z]/iu.test(source[state.i]!)) {
+        advance();
+      }
+      closed = true;
+      break;
+    }
+    advance();
+  }
+  return closed
+    ? null
+    : {
+        line: startLine,
+        column: startCol,
+        severity: "error",
+        message: "Unterminated regular expression literal",
+      };
+}
+
 function diagnoseJsTsLexicalSyntax(
   source: string,
   jsx: boolean,
@@ -236,46 +282,15 @@ function diagnoseJsTsLexicalSyntax(
       continue;
     }
     if (ch === "/" && canStartRegex(prevKind, prevToken, jsx)) {
-      const startLine = line;
-      const startCol = col;
-      advance();
-      let inClass = false;
-      let closed = false;
-      while (i < source.length) {
-        const c = source[i]!;
-        if (c === "\\") {
-          advance();
-          if (i < source.length) {
-            advance();
-          }
-          continue;
-        }
-        if (c === "\n") {
-          break;
-        }
-        if (c === "[") {
-          inClass = true;
-        } else if (c === "]") {
-          inClass = false;
-        } else if (c === "/" && !inClass) {
-          advance();
-          while (i < source.length && /[a-z]/iu.test(source[i]!)) {
-            advance();
-          }
-          closed = true;
-          break;
-        }
+      const state = { i, line, col };
+      const regexError = scanRegexLiteral(source, state, () => {
         advance();
-      }
-      if (!closed) {
-        return [
-          {
-            line: startLine,
-            column: startCol,
-            severity: "error",
-            message: "Unterminated regular expression literal",
-          },
-        ];
+        state.i = i;
+        state.line = line;
+        state.col = col;
+      });
+      if (regexError !== null) {
+        return [regexError];
       }
       prevKind = "close";
       prevToken = "/";

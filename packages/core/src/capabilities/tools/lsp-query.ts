@@ -400,6 +400,95 @@ async function runTrustedTscDiagnostics(
   }
 }
 
+async function runLspDiagnostics(
+  options: LspQueryOptions,
+  params: LspQueryParams,
+  scopedStart: string,
+  roots: readonly string[],
+): Promise<AgentToolResult<Record<string, unknown>>> {
+  const trusted = options.projectTrusted?.() === true;
+  const diagnostics: LspDiagnosticItem[] = [];
+  let note: string | null = null;
+  let ranTsc = false;
+
+  if (trusted) {
+    const tscRes = await runTrustedTscDiagnostics(
+      options.workspaceRoot,
+      params.path === undefined ? null : scopedStart,
+    );
+    ranTsc = tscRes.ranTsc;
+    note = tscRes.note;
+    if (params.path !== undefined && tscRes.items.length > 0) {
+      const relFilter = relativeDisplayPath(options.workspaceRoot, scopedStart);
+      diagnostics.push(
+        ...tscRes.items.filter(
+          (item) =>
+            item.file === relFilter || item.file.startsWith(`${relFilter}/`),
+        ),
+      );
+    } else {
+      diagnostics.push(...tscRes.items);
+    }
+  } else {
+    note =
+      "workspace config is untrusted; skipped external compiler execution and ran safe lexical syntax checks only";
+  }
+
+  const files = await collectWorkspaceCodeFiles(
+    scopedStart,
+    roots,
+    options.codepunkHome,
+  );
+  for (const file of files) {
+    const content = await fs.readFile(file, "utf8").catch(() => null);
+    if (content === null) {
+      continue;
+    }
+    const rel = relativeDisplayPath(options.workspaceRoot, file);
+    for (const syn of diagnoseFileContent(file, content)) {
+      diagnostics.push({
+        file: rel,
+        line: syn.line,
+        column: syn.column,
+        code: null,
+        message: syn.message,
+        source: "syntax",
+      });
+    }
+  }
+
+  const bounded = diagnostics.slice(0, 60);
+  const textLines =
+    bounded.length === 0
+      ? [
+          `No diagnostics found (${ranTsc ? "tsc --noEmit + syntax" : "syntax scan"} across ${files.length} file(s)).`,
+        ]
+      : [
+          `Found ${diagnostics.length} diagnostic(s)${diagnostics.length > bounded.length ? ` (showing first ${bounded.length})` : ""}:`,
+          ...bounded.map(
+            (d) =>
+              `  ${d.file}${d.line === null ? "" : `:${d.line}${d.column === null ? "" : `:${d.column}`}`} [${d.code ?? d.source}] ${d.message}`,
+          ),
+        ];
+  if (note !== null) {
+    textLines.push(`Note: ${note}`);
+  }
+  return {
+    content: [{ type: "text", text: textLines.join("\n") }],
+    details: {
+      action: "diagnostics",
+      count: diagnostics.length,
+      ranTsc,
+    },
+    structuredContent: {
+      action: "diagnostics",
+      ran_tsc: ranTsc,
+      count: diagnostics.length,
+      diagnostics: bounded,
+    },
+  };
+}
+
 export function createLspQueryTool(
   options: LspQueryOptions,
 ): ToolDefinition<any, Record<string, unknown>, any> {
@@ -460,91 +549,7 @@ export function createLspQueryTool(
       }
 
       if (params.action === "diagnostics") {
-        const trusted = options.projectTrusted?.() === true;
-        const diagnostics: LspDiagnosticItem[] = [];
-        let note: string | null = null;
-        let ranTsc = false;
-
-        if (trusted) {
-          const tscRes = await runTrustedTscDiagnostics(
-            options.workspaceRoot,
-            params.path === undefined ? null : scopedStart,
-          );
-          ranTsc = tscRes.ranTsc;
-          note = tscRes.note;
-          if (params.path !== undefined && tscRes.items.length > 0) {
-            const relFilter = relativeDisplayPath(
-              options.workspaceRoot,
-              scopedStart,
-            );
-            diagnostics.push(
-              ...tscRes.items.filter(
-                (item) =>
-                  item.file === relFilter ||
-                  item.file.startsWith(`${relFilter}/`),
-              ),
-            );
-          } else {
-            diagnostics.push(...tscRes.items);
-          }
-        } else {
-          note =
-            "workspace config is untrusted; skipped external compiler execution and ran safe lexical syntax checks only";
-        }
-
-        const files = await collectWorkspaceCodeFiles(
-          scopedStart,
-          roots,
-          options.codepunkHome,
-        );
-        for (const file of files) {
-          const content = await fs.readFile(file, "utf8").catch(() => null);
-          if (content === null) {
-            continue;
-          }
-          const rel = relativeDisplayPath(options.workspaceRoot, file);
-          for (const syn of diagnoseFileContent(file, content)) {
-            diagnostics.push({
-              file: rel,
-              line: syn.line,
-              column: syn.column,
-              code: null,
-              message: syn.message,
-              source: "syntax",
-            });
-          }
-        }
-
-        const bounded = diagnostics.slice(0, 60);
-        const textLines =
-          bounded.length === 0
-            ? [
-                `No diagnostics found (${ranTsc ? "tsc --noEmit + syntax" : "syntax scan"} across ${files.length} file(s)).`,
-              ]
-            : [
-                `Found ${diagnostics.length} diagnostic(s)${diagnostics.length > bounded.length ? ` (showing first ${bounded.length})` : ""}:`,
-                ...bounded.map(
-                  (d) =>
-                    `  ${d.file}${d.line === null ? "" : `:${d.line}${d.column === null ? "" : `:${d.column}`}`} [${d.code ?? d.source}] ${d.message}`,
-                ),
-              ];
-        if (note !== null) {
-          textLines.push(`Note: ${note}`);
-        }
-        return {
-          content: [{ type: "text", text: textLines.join("\n") }],
-          details: {
-            action: "diagnostics",
-            count: diagnostics.length,
-            ranTsc,
-          },
-          structuredContent: {
-            action: "diagnostics",
-            ran_tsc: ranTsc,
-            count: diagnostics.length,
-            diagnostics: bounded,
-          },
-        };
+        return runLspDiagnostics(options, params, scopedStart, roots);
       }
 
       const scanTarget =

@@ -105,36 +105,25 @@ function send(frame: Record<string, unknown>): void {
   process.stdout.write(encoded);
 }
 
-async function main(): Promise<void> {
-  verifyLaunch();
-  const pluginDir = process.argv[2];
-  const entry = process.argv[3];
-  const pluginId = process.argv[4] ?? "plugin";
-  if (pluginDir === undefined || entry === undefined) {
-    fail("plugin directory, entry, and id are required");
-  }
-  const resolvedDir = path.resolve(pluginDir);
-  const relative = path.relative(resolvedDir, path.resolve(entry));
-  if (
-    relative.startsWith("..") ||
-    path.isAbsolute(relative) ||
-    relative.length === 0
-  ) {
-    fail("entry escapes the plugin directory");
-  }
-  process.chdir(resolvedDir);
+interface ChildHostContext {
+  pluginId: string;
+  resolvedDir: string;
+  tools: Map<string, ToolDefinition>;
+  commands: string[];
+  controllers: Map<string, AbortController>;
+  pendingHostCalls: Map<string, PendingHostCall>;
+  callHostTool: (
+    name: string,
+    args?: Record<string, unknown>,
+    options?: { timeoutMs?: number; callId?: string },
+  ) => Promise<unknown>;
+  listHostTools: () => Promise<unknown>;
+}
 
-  const tools = new Map<string, ToolDefinition>();
-  const commands: string[] = [];
-  const controllers = new Map<string, AbortController>();
-  const pendingHostCalls = new Map<string, PendingHostCall>();
-  delete process.env["CODEPUNK_HOME"];
-  for (const key of Object.keys(process.env)) {
-    if (key.startsWith("CODEPUNK_")) {
-      delete process.env[key];
-    }
-  }
-
+function createHostBridge(
+  pluginId: string,
+  pendingHostCalls: Map<string, PendingHostCall>,
+) {
   const requestHost = async (
     method: "tools/call" | "tools/list",
     params: unknown,
@@ -174,20 +163,21 @@ async function main(): Promise<void> {
     });
   };
 
-  const callHostTool = async (
-    name: string,
-    args: Record<string, unknown> = {},
-    options: { timeoutMs?: number; callId?: string } = {},
-  ): Promise<unknown> =>
-    await requestHost("tools/call", { name, arguments: args }, options);
+  return {
+    callHostTool: (
+      name: string,
+      args: Record<string, unknown> = {},
+      options: { timeoutMs?: number; callId?: string } = {},
+    ) => requestHost("tools/call", { name, arguments: args }, options),
+    listHostTools: () => requestHost("tools/list", {}),
+  };
+}
 
-  const listHostTools = async (): Promise<unknown> =>
-    await requestHost("tools/list", {});
-
-  const api = {
-    cwd: resolvedDir,
-    callTool: callHostTool,
-    listTools: listHostTools,
+function createPluginApi(ctx: ChildHostContext) {
+  return {
+    cwd: ctx.resolvedDir,
+    callTool: ctx.callHostTool,
+    listTools: ctx.listHostTools,
     registerTool(definition: ToolDefinition) {
       if (
         typeof definition?.name !== "string" ||
@@ -196,7 +186,7 @@ async function main(): Promise<void> {
       ) {
         throw new Error("registerTool requires name and execute");
       }
-      tools.set(definition.name, definition);
+      ctx.tools.set(definition.name, definition);
     },
     registerCommand(
       command: string | { name?: unknown; description?: unknown },
@@ -212,7 +202,7 @@ async function main(): Promise<void> {
         throw new Error("registerCommand requires a name");
       }
       void options;
-      commands.push(name);
+      ctx.commands.push(name);
     },
     registerFlag() {
       // Plugin flags are not part of the isolated surface yet.
@@ -224,6 +214,320 @@ async function main(): Promise<void> {
       throw new Error("plugin.exec is unavailable; call a product tool");
     },
   };
+}
+
+function settleHostResponse(
+  pendingHostCalls: Map<string, PendingHostCall>,
+  callId: string,
+  frame: Record<string, unknown>,
+): void {
+  const pending = pendingHostCalls.get(callId);
+  if (pending === undefined) {
+    return;
+  }
+  clearTimeout(pending.timer);
+  pendingHostCalls.delete(callId);
+  if (frame["ok"] === true) {
+    pending.resolve(frame["result"]);
+    return;
+  }
+  const rawError =
+    typeof frame["error"] === "object" && frame["error"] !== null
+      ? (frame["error"] as Record<string, unknown>)
+      : {};
+  const err = new Error(
+    typeof rawError["message"] === "string"
+      ? rawError["message"]
+      : "host request failed",
+  ) as Error & { code?: string; details?: unknown };
+  if (typeof rawError["code"] === "string") {
+    err.code = rawError["code"];
+  }
+  if ("details" in rawError) {
+    err.details = rawError["details"];
+  }
+  pending.reject(err);
+}
+
+async function handleToolCallMethod(
+  ctx: ChildHostContext,
+  callId: string,
+  params: unknown,
+): Promise<void> {
+  if (typeof params !== "object" || params === null) {
+    send(
+      errorFrame(
+        callId,
+        ctx.pluginId,
+        "plugin.invalid_request",
+        "tools/call requires name and arguments",
+      ),
+    );
+    return;
+  }
+  const { name, arguments: args } = params as {
+    name?: unknown;
+    arguments?: unknown;
+  };
+  if (typeof name !== "string") {
+    send(
+      errorFrame(
+        callId,
+        ctx.pluginId,
+        "plugin.invalid_request",
+        "tools/call requires a tool name",
+      ),
+    );
+    return;
+  }
+  const definition = ctx.tools.get(name);
+  if (definition === undefined) {
+    send(
+      errorFrame(
+        callId,
+        ctx.pluginId,
+        "plugin.capability_denied",
+        `tool ${name} is not declared by this plugin`,
+      ),
+    );
+    return;
+  }
+  const controller = new AbortController();
+  ctx.controllers.set(callId, controller);
+  try {
+    const result = await definition.execute(
+      callId,
+      args ?? {},
+      controller.signal,
+      undefined,
+      {
+        cwd: ctx.resolvedDir,
+        callTool: ctx.callHostTool,
+        listTools: ctx.listHostTools,
+      },
+    );
+    send({
+      type: "codepunk/plugin-response",
+      version: PROTOCOL_VERSION,
+      call_id: callId,
+      plugin_id: ctx.pluginId,
+      ok: true,
+      result: result ?? null,
+    });
+  } catch (error) {
+    send(
+      errorFrame(
+        callId,
+        ctx.pluginId,
+        controller.signal.aborted ? "plugin.cancelled" : "plugin.internal",
+        error instanceof Error ? error.message : String(error),
+      ),
+    );
+  } finally {
+    ctx.controllers.delete(callId);
+  }
+}
+
+async function handleIncomingLine(
+  ctx: ChildHostContext,
+  line: string,
+): Promise<void> {
+  if (line.trim().length === 0) {
+    return;
+  }
+  if (Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES) {
+    send(
+      errorFrame(
+        "unknown",
+        ctx.pluginId,
+        "plugin.frame_too_large",
+        `plugin frame exceeds ${MAX_FRAME_BYTES} bytes`,
+      ),
+    );
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    send(
+      errorFrame(
+        "unknown",
+        ctx.pluginId,
+        "plugin.invalid_request",
+        "request is not JSON",
+      ),
+    );
+    return;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    send(
+      errorFrame(
+        "unknown",
+        ctx.pluginId,
+        "plugin.invalid_request",
+        "request frame must be a JSON object",
+      ),
+    );
+    return;
+  }
+  const frame = parsed as Record<string, unknown>;
+  const callId =
+    typeof frame["call_id"] === "string" ? frame["call_id"] : "unknown";
+  if (
+    frame["type"] === "codepunk/plugin-response" &&
+    frame["version"] === PROTOCOL_VERSION &&
+    callId !== "unknown"
+  ) {
+    settleHostResponse(ctx.pendingHostCalls, callId, frame);
+    return;
+  }
+  if (
+    frame["type"] !== "codepunk/plugin-request" ||
+    frame["version"] !== PROTOCOL_VERSION ||
+    typeof frame["method"] !== "string" ||
+    callId === "unknown"
+  ) {
+    send(
+      errorFrame(
+        callId,
+        ctx.pluginId,
+        "plugin.invalid_request",
+        "request frame is invalid",
+      ),
+    );
+    return;
+  }
+  const method = frame["method"];
+  if (method === "health") {
+    send({
+      type: "codepunk/plugin-response",
+      version: PROTOCOL_VERSION,
+      call_id: callId,
+      plugin_id: ctx.pluginId,
+      ok: true,
+      result: {
+        pid: process.pid,
+        launch_verified: true,
+        protocol: PROTOCOL_VERSION,
+        tools: [...ctx.tools.keys()].sort(),
+        tool_definitions: [...ctx.tools.values()]
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((definition) => ({
+            name: definition.name,
+            ...(typeof definition.label === "string"
+              ? { label: definition.label }
+              : {}),
+            ...(typeof definition.description === "string"
+              ? { description: definition.description }
+              : {}),
+            ...(definition.parameters !== undefined
+              ? { parameters: definition.parameters }
+              : {}),
+          })),
+        commands: [...ctx.commands].sort(),
+      },
+    });
+    return;
+  }
+  if (method === "tools/list") {
+    send({
+      type: "codepunk/plugin-response",
+      version: PROTOCOL_VERSION,
+      call_id: callId,
+      plugin_id: ctx.pluginId,
+      ok: true,
+      result: [...ctx.tools.keys()].sort(),
+    });
+    return;
+  }
+  if (method === "shutdown") {
+    send({
+      type: "codepunk/plugin-response",
+      version: PROTOCOL_VERSION,
+      call_id: callId,
+      plugin_id: ctx.pluginId,
+      ok: true,
+      result: { stopped: true },
+    });
+    setImmediate(() => process.exit(0));
+    return;
+  }
+  if (method === "tools/cancel") {
+    const params = frame["params"];
+    const target =
+      typeof params === "object" && params !== null
+        ? (params as { call_id?: unknown }).call_id
+        : undefined;
+    if (typeof target === "string") {
+      ctx.controllers.get(target)?.abort();
+    }
+    send({
+      type: "codepunk/plugin-response",
+      version: PROTOCOL_VERSION,
+      call_id: callId,
+      plugin_id: ctx.pluginId,
+      ok: true,
+      result: { cancelled: typeof target === "string" },
+    });
+    return;
+  }
+  if (method === "tools/call") {
+    await handleToolCallMethod(ctx, callId, frame["params"]);
+    return;
+  }
+  send(
+    errorFrame(
+      callId,
+      ctx.pluginId,
+      "plugin.unknown_method",
+      `unknown plugin method ${method}`,
+    ),
+  );
+}
+
+async function main(): Promise<void> {
+  verifyLaunch();
+  const pluginDir = process.argv[2];
+  const entry = process.argv[3];
+  const pluginId = process.argv[4] ?? "plugin";
+  if (pluginDir === undefined || entry === undefined) {
+    fail("plugin directory, entry, and id are required");
+  }
+  const resolvedDir = path.resolve(pluginDir);
+  const relative = path.relative(resolvedDir, path.resolve(entry));
+  if (
+    relative.startsWith("..") ||
+    path.isAbsolute(relative) ||
+    relative.length === 0
+  ) {
+    fail("entry escapes the plugin directory");
+  }
+  process.chdir(resolvedDir);
+
+  delete process.env["CODEPUNK_HOME"];
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("CODEPUNK_")) {
+      delete process.env[key];
+    }
+  }
+
+  const pendingHostCalls = new Map<string, PendingHostCall>();
+  const { callHostTool, listHostTools } = createHostBridge(
+    pluginId,
+    pendingHostCalls,
+  );
+  const ctx: ChildHostContext = {
+    pluginId,
+    resolvedDir,
+    tools: new Map<string, ToolDefinition>(),
+    commands: [],
+    controllers: new Map<string, AbortController>(),
+    pendingHostCalls,
+    callHostTool,
+    listHostTools,
+  };
+  const api = createPluginApi(ctx);
 
   try {
     const entryPath = path.resolve(entry);
@@ -248,262 +552,7 @@ async function main(): Promise<void> {
     crlfDelay: Number.POSITIVE_INFINITY,
   });
   input.on("line", (line) => {
-    void (async () => {
-      if (line.trim().length === 0) {
-        return;
-      }
-      if (Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES) {
-        send(
-          errorFrame(
-            "unknown",
-            pluginId,
-            "plugin.frame_too_large",
-            `plugin frame exceeds ${MAX_FRAME_BYTES} bytes`,
-          ),
-        );
-        return;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        send(
-          errorFrame(
-            "unknown",
-            pluginId,
-            "plugin.invalid_request",
-            "request is not JSON",
-          ),
-        );
-        return;
-      }
-      if (
-        parsed === null ||
-        typeof parsed !== "object" ||
-        Array.isArray(parsed)
-      ) {
-        send(
-          errorFrame(
-            "unknown",
-            pluginId,
-            "plugin.invalid_request",
-            "request frame must be a JSON object",
-          ),
-        );
-        return;
-      }
-      const frame = parsed as Record<string, unknown>;
-      const callId =
-        typeof frame["call_id"] === "string" ? frame["call_id"] : "unknown";
-      if (
-        frame["type"] === "codepunk/plugin-response" &&
-        frame["version"] === PROTOCOL_VERSION &&
-        callId !== "unknown"
-      ) {
-        const pending = pendingHostCalls.get(callId);
-        if (pending !== undefined) {
-          clearTimeout(pending.timer);
-          pendingHostCalls.delete(callId);
-          if (frame["ok"] === true) {
-            pending.resolve(frame["result"]);
-          } else {
-            const rawError =
-              typeof frame["error"] === "object" && frame["error"] !== null
-                ? (frame["error"] as Record<string, unknown>)
-                : {};
-            const err = new Error(
-              typeof rawError["message"] === "string"
-                ? rawError["message"]
-                : "host request failed",
-            ) as Error & { code?: string; details?: unknown };
-            if (typeof rawError["code"] === "string") {
-              err.code = rawError["code"];
-            }
-            if ("details" in rawError) {
-              err.details = rawError["details"];
-            }
-            pending.reject(err);
-          }
-        }
-        return;
-      }
-      if (
-        frame["type"] !== "codepunk/plugin-request" ||
-        frame["version"] !== PROTOCOL_VERSION ||
-        typeof frame["method"] !== "string" ||
-        callId === "unknown"
-      ) {
-        send(
-          errorFrame(
-            callId,
-            pluginId,
-            "plugin.invalid_request",
-            "request frame is invalid",
-          ),
-        );
-        return;
-      }
-      const method = frame["method"];
-      if (method === "health") {
-        send({
-          type: "codepunk/plugin-response",
-          version: PROTOCOL_VERSION,
-          call_id: callId,
-          plugin_id: pluginId,
-          ok: true,
-          result: {
-            pid: process.pid,
-            launch_verified: true,
-            protocol: PROTOCOL_VERSION,
-            tools: [...tools.keys()].sort(),
-            tool_definitions: [...tools.values()]
-              .sort((a, b) => a.name.localeCompare(b.name))
-              .map((definition) => ({
-                name: definition.name,
-                ...(typeof definition.label === "string"
-                  ? { label: definition.label }
-                  : {}),
-                ...(typeof definition.description === "string"
-                  ? { description: definition.description }
-                  : {}),
-                ...(definition.parameters !== undefined
-                  ? { parameters: definition.parameters }
-                  : {}),
-              })),
-            commands: [...commands].sort(),
-          },
-        });
-        return;
-      }
-      if (method === "tools/list") {
-        send({
-          type: "codepunk/plugin-response",
-          version: PROTOCOL_VERSION,
-          call_id: callId,
-          plugin_id: pluginId,
-          ok: true,
-          result: [...tools.keys()].sort(),
-        });
-        return;
-      }
-      if (method === "shutdown") {
-        send({
-          type: "codepunk/plugin-response",
-          version: PROTOCOL_VERSION,
-          call_id: callId,
-          plugin_id: pluginId,
-          ok: true,
-          result: { stopped: true },
-        });
-        setImmediate(() => process.exit(0));
-        return;
-      }
-      if (method === "tools/cancel") {
-        const params = frame["params"];
-        const target =
-          typeof params === "object" && params !== null
-            ? (params as { call_id?: unknown }).call_id
-            : undefined;
-        if (typeof target === "string") {
-          controllers.get(target)?.abort();
-        }
-        send({
-          type: "codepunk/plugin-response",
-          version: PROTOCOL_VERSION,
-          call_id: callId,
-          plugin_id: pluginId,
-          ok: true,
-          result: { cancelled: typeof target === "string" },
-        });
-        return;
-      }
-      if (method === "tools/call") {
-        const params = frame["params"];
-        if (typeof params !== "object" || params === null) {
-          send(
-            errorFrame(
-              callId,
-              pluginId,
-              "plugin.invalid_request",
-              "tools/call requires name and arguments",
-            ),
-          );
-          return;
-        }
-        const { name, arguments: args } = params as {
-          name?: unknown;
-          arguments?: unknown;
-        };
-        if (typeof name !== "string") {
-          send(
-            errorFrame(
-              callId,
-              pluginId,
-              "plugin.invalid_request",
-              "tools/call requires a tool name",
-            ),
-          );
-          return;
-        }
-        const definition = tools.get(name);
-        if (definition === undefined) {
-          send(
-            errorFrame(
-              callId,
-              pluginId,
-              "plugin.capability_denied",
-              `tool ${name} is not declared by this plugin`,
-            ),
-          );
-          return;
-        }
-        const controller = new AbortController();
-        controllers.set(callId, controller);
-        try {
-          const result = await definition.execute(
-            callId,
-            args ?? {},
-            controller.signal,
-            undefined,
-            {
-              cwd: resolvedDir,
-              callTool: callHostTool,
-              listTools: listHostTools,
-            },
-          );
-          send({
-            type: "codepunk/plugin-response",
-            version: PROTOCOL_VERSION,
-            call_id: callId,
-            plugin_id: pluginId,
-            ok: true,
-            result: result ?? null,
-          });
-        } catch (error) {
-          send(
-            errorFrame(
-              callId,
-              pluginId,
-              controller.signal.aborted
-                ? "plugin.cancelled"
-                : "plugin.internal",
-              error instanceof Error ? error.message : String(error),
-            ),
-          );
-        } finally {
-          controllers.delete(callId);
-        }
-        return;
-      }
-      send(
-        errorFrame(
-          callId,
-          pluginId,
-          "plugin.unknown_method",
-          `unknown plugin method ${method}`,
-        ),
-      );
-    })();
+    void handleIncomingLine(ctx, line);
   });
 }
 

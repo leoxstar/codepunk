@@ -260,6 +260,7 @@ export const REVIEWED_COMPUTED_IMPORTS = new Map([
 export const CLI_SOURCE_FILE_LIMIT = 600;
 export const CLI_FUNCTION_LIMIT = 150;
 export const CORE_SOURCE_FILE_LIMIT = 1000;
+export const CORE_FUNCTION_LIMIT = 300;
 export const CLI_SIZE_EXEMPTIONS = new Map();
 
 export const EXPECTED_CI_RUNNERS = ["macos-15", "windows-latest"];

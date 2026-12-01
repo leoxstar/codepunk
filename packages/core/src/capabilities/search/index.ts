@@ -209,6 +209,94 @@ function parseGrepLine(line: string): GrepLine | null {
   };
 }
 
+const SEARCH_TOOL_PARAMETERS = {
+  type: "object",
+  properties: {
+    mode: {
+      type: "string",
+      enum: ["grep", "find", "ls"],
+      default: "grep",
+    },
+    query: { type: "string" },
+    path: { type: "string", default: "." },
+    regex: {
+      type: "boolean",
+      default: false,
+      description: "Treat query as a regular expression instead of a literal",
+    },
+    literal: {
+      type: "boolean",
+      default: true,
+      description: "Treat query as a literal string (the default)",
+    },
+    ignoreCase: {
+      type: "boolean",
+      default: false,
+      description: "Case-insensitive search",
+    },
+    glob: {
+      type: "string",
+      description: "Filter searched files by glob, for example *.ts or src/**",
+    },
+    context: {
+      type: "integer",
+      minimum: 0,
+      maximum: 20,
+      default: 0,
+      description: "Lines of context before and after each match",
+    },
+    limit: { type: "integer", minimum: 1, maximum: 500 },
+  },
+  additionalProperties: false,
+} as never;
+
+async function runLsSearch(
+  realTarget: string,
+  query: string,
+  effectiveLimit: number,
+) {
+  try {
+    const entries = await fs.readdir(realTarget, { withFileTypes: true });
+    const output = entries
+      .filter((entry) =>
+        query.length === 0
+          ? true
+          : entry.name.toLowerCase().includes(query.toLowerCase()),
+      )
+      .sort((left, right) => left.name.localeCompare(right.name))
+      .slice(0, effectiveLimit)
+      .map((entry) => `${entry.isDirectory() ? "d" : "f"} ${entry.name}`)
+      .join("\n");
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: output.length === 0 ? "(no entries)" : output,
+        },
+      ],
+      details: { binary: null, executor: "node:fs" },
+      structuredContent: {
+        output,
+        exit_code: 0,
+        empty_result: output.length === 0,
+        truncated: entries.length > effectiveLimit,
+      },
+    };
+  } catch (error) {
+    const message = `ls failed: ${error instanceof Error ? error.message : String(error)}`;
+    return {
+      content: [{ type: "text" as const, text: message }],
+      details: {},
+      structuredContent: {
+        output: message,
+        exit_code: null,
+        empty_result: true,
+      },
+      isError: true,
+    };
+  }
+}
+
 export function createSearchTool(
   options: SearchToolOptions,
 ): ToolDefinition<any, any, any> {
@@ -240,48 +328,7 @@ export function createSearchTool(
       "Search files with locally installed rg/fd. Never downloads tools. Modes: grep, find, ls.",
     promptSnippet:
       "Search workspace files with rg/fd; no network or automatic downloads",
-    parameters: {
-      type: "object",
-      properties: {
-        mode: {
-          type: "string",
-          enum: ["grep", "find", "ls"],
-          default: "grep",
-        },
-        query: { type: "string" },
-        path: { type: "string", default: "." },
-        regex: {
-          type: "boolean",
-          default: false,
-          description:
-            "Treat query as a regular expression instead of a literal",
-        },
-        literal: {
-          type: "boolean",
-          default: true,
-          description: "Treat query as a literal string (the default)",
-        },
-        ignoreCase: {
-          type: "boolean",
-          default: false,
-          description: "Case-insensitive search",
-        },
-        glob: {
-          type: "string",
-          description:
-            "Filter searched files by glob, for example *.ts or src/**",
-        },
-        context: {
-          type: "integer",
-          minimum: 0,
-          maximum: 20,
-          default: 0,
-          description: "Lines of context before and after each match",
-        },
-        limit: { type: "integer", minimum: 1, maximum: 500 },
-      },
-      additionalProperties: false,
-    } as never,
+    parameters: SEARCH_TOOL_PARAMETERS,
     async execute(
       _toolCallId: string,
       rawParams: unknown,
@@ -345,47 +392,7 @@ export function createSearchTool(
         Math.min(500, Math.trunc(requestedLimit)),
       );
       if (mode === "ls") {
-        try {
-          const entries = await fs.readdir(realTarget, { withFileTypes: true });
-          const output = entries
-            .filter((entry) => {
-              if (query.length === 0) {
-                return true;
-              }
-              return entry.name.toLowerCase().includes(query.toLowerCase());
-            })
-            .sort((left, right) => left.name.localeCompare(right.name))
-            .slice(0, effectiveLimit)
-            .map((entry) => `${entry.isDirectory() ? "d" : "f"} ${entry.name}`)
-            .join("\n");
-          return {
-            content: [
-              {
-                type: "text",
-                text: output.length === 0 ? "(no entries)" : output,
-              },
-            ],
-            details: { binary: null, executor: "node:fs" },
-            structuredContent: {
-              output,
-              exit_code: 0,
-              empty_result: output.length === 0,
-              truncated: entries.length > effectiveLimit,
-            },
-          };
-        } catch (error) {
-          const message = `ls failed: ${error instanceof Error ? error.message : String(error)}`;
-          return {
-            content: [{ type: "text", text: message }],
-            details: {},
-            structuredContent: {
-              output: message,
-              exit_code: null,
-              empty_result: true,
-            },
-            isError: true,
-          };
-        }
+        return runLsSearch(realTarget, query, effectiveLimit);
       }
       const binaryName = mode === "grep" ? "rg" : "fd";
       const binary = await binaryFor(binaryName);

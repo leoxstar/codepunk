@@ -5,6 +5,7 @@ import {
   CLI_FUNCTION_LIMIT,
   CLI_SIZE_EXEMPTIONS,
   CLI_SOURCE_FILE_LIMIT,
+  CORE_FUNCTION_LIMIT,
   CORE_SOURCE_FILE_LIMIT,
   PACKAGE_BY_NAME,
   PACKAGE_SPECS,
@@ -203,7 +204,13 @@ function isFunctionLikeNode(node) {
   );
 }
 
-function inspectFunctionSizes(relativePath, content, add) {
+function inspectFunctionSizes(
+  relativePath,
+  content,
+  add,
+  rule = "cli.size",
+  limit = CLI_FUNCTION_LIMIT,
+) {
   const sourceFile = ts.createSourceFile(
     relativePath,
     content,
@@ -218,11 +225,11 @@ function inspectFunctionSizes(relativePath, content, add) {
       const endLine =
         sourceFile.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
       const lines = endLine - startLine + 1;
-      if (lines > CLI_FUNCTION_LIMIT) {
+      if (lines > limit) {
         add(
-          "cli.size",
+          rule,
           relativePath,
-          `function starting at line ${startLine} has ${lines} lines; limit is ${CLI_FUNCTION_LIMIT}`,
+          `function starting at line ${startLine} has ${lines} lines; limit is ${limit}`,
         );
       }
     }
@@ -289,6 +296,13 @@ export async function checkCoreSize(root, files, add) {
         `file has ${lines} lines; limit is ${CORE_SOURCE_FILE_LIMIT}`,
       );
     }
+    inspectFunctionSizes(
+      relativePath,
+      content,
+      add,
+      "core.size",
+      CORE_FUNCTION_LIMIT,
+    );
   }
 }
 

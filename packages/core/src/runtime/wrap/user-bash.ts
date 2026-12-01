@@ -2,15 +2,20 @@ import type {
   BashOperations,
   UserBashEventResult,
 } from "@earendil-works/pi-coding-agent";
-import type { EvidenceRecord } from "codepunk-protocol";
+import type {
+  AutonomyEvidence,
+  EvidenceRecord,
+  PolicyDecision,
+} from "codepunk-protocol";
+import type { ApprovalMode } from "../../foundation/config/index.ts";
 import { outputSha } from "../../foundation/evidence/index.ts";
 import {
   canReviewerResolveApproval,
   resolvePermissionGate,
   shellUnavailableReason as defaultShellUnavailableReason,
+  type PermissionGate,
 } from "../../security/permissions/index.ts";
 import { recordHash, sha256Text } from "../../platform/hash.ts";
-import { normalizeAbsolute } from "../../platform/path.ts";
 import {
   decidePolicy,
   policyRequestForCall,
@@ -23,6 +28,10 @@ import {
 } from "../../security/sandbox/index.ts";
 import { evaluatePlanModeGate } from "../../capabilities/work/index.ts";
 import {
+  applyLoopAndBudgetGuards,
+  type DecisionState,
+} from "./approval-flow.ts";
+import {
   applyShellEscalations,
   approvalFailure,
   approvalReason,
@@ -33,12 +42,284 @@ import {
   exactApprovalArgv,
   executionStateFor,
   formatEscalatedApprovalReason,
-  loopFingerprint,
   recordApprovalAnswer,
   resolveApprovalMode,
   resolveSandbox,
 } from "./helpers.ts";
-import { NONE_SANDBOX, type ToolWrapOptions } from "./types.ts";
+import {
+  NONE_SANDBOX,
+  type ToolExecutionState,
+  type ToolWrapOptions,
+} from "./types.ts";
+
+async function resolveUserBashApproval(input: {
+  command: string;
+  toolCallId: string;
+  policy: PolicyDecision;
+  gate: PermissionGate;
+  approvalMode: ApprovalMode;
+  sandboxProvider: ShellProvider | null;
+  taintEscalated: boolean;
+  degradedShellEscalated: boolean;
+  executionState: ToolExecutionState;
+  options: ToolWrapOptions;
+  state: DecisionState;
+}): Promise<{
+  approvalEvidence: EvidenceRecord["approval"];
+  reviewerEvidence: EvidenceRecord["reviewer"];
+  unsandboxedOnce: boolean;
+}> {
+  const {
+    command,
+    toolCallId,
+    policy,
+    gate,
+    approvalMode,
+    sandboxProvider,
+    taintEscalated,
+    degradedShellEscalated,
+    executionState,
+    options,
+    state,
+  } = input;
+  let approvalEvidence: EvidenceRecord["approval"] = null;
+  let reviewerEvidence: EvidenceRecord["reviewer"] = null;
+  let unsandboxedOnce = false;
+
+  const approvalArgv = exactApprovalArgv("user_bash", command, null);
+  const baseReason = approvalReason(
+    policy,
+    gate.reason,
+    options.networkAllowedDomains,
+    options.networkDeniedDomains,
+  );
+  const requestReason = formatEscalatedApprovalReason({
+    baseReason,
+    taintEscalated,
+    degradedShellEscalated,
+    taintedBy: executionState.taintedBy,
+  });
+  const reviewer = options.reviewer ?? null;
+  let review: ReviewResult | null = null;
+  if (
+    !taintEscalated &&
+    reviewer !== null &&
+    approvalMode === "auto" &&
+    gate.rule !== "scoped.unmatched" &&
+    canReviewerResolveApproval(gate.approval_class)
+  ) {
+    try {
+      review = await reviewer.review({
+        tool: "user_bash",
+        command,
+        argv: approvalArgv,
+        cwd: options.cwd,
+        path: null,
+        approvalClass: gate.approval_class,
+        policyRule: policy.rule,
+        policyReason: policy.reason,
+        approvalReason: requestReason,
+        argsPreview: null,
+        argsSha256: null,
+        diffSha256: null,
+      });
+    } catch {
+      review = null;
+    }
+    if (review !== null) {
+      reviewerEvidence = review.evidence;
+    }
+  }
+  let reviewResolved = false;
+  if (review !== null && review.decision === "allow") {
+    state.decision = "allow";
+    state.rule = "reviewer.model.allow";
+    state.ruleSha256 = recordHash({ rule: state.rule });
+    state.reason = `reviewer allowed: ${review.reason}`;
+    reviewResolved = true;
+  } else if (review !== null && review.decision === "deny") {
+    state.decision = "deny";
+    state.rule = "reviewer.model.deny";
+    state.ruleSha256 = recordHash({ rule: state.rule });
+    state.reason = `reviewer denied: ${review.reason}`;
+    reviewResolved = true;
+  }
+  if (!reviewResolved) {
+    if (options.approval === null || options.approval === undefined) {
+      state.decision = "deny";
+      state.rule =
+        review === null ? "approval.unavailable" : "reviewer.abstained";
+      state.ruleSha256 = recordHash({ rule: state.rule });
+      state.reason =
+        review === null
+          ? gate.reason
+          : `reviewer abstained and no interactive approval channel is available: ${review.reason}`;
+    } else {
+      const approval = await options.approval.request({
+        sessionId: options.sessionId,
+        workerId: options.workerId ?? "local",
+        toolCallId,
+        tool: "user_bash",
+        command,
+        ...(approvalArgv === null
+          ? {}
+          : { argv: approvalArgv, cwd: options.cwd }),
+        reason: requestReason,
+        coveragePreview: coveragePreview("user_bash", sandboxProvider)!,
+      });
+      approvalEvidence = approval.evidence;
+      await recordApprovalAnswer(options, approval.answer);
+      if (!approval.approved) {
+        const failure = approvalFailure(approval);
+        state.decision = "deny";
+        state.rule = failure.rule;
+        state.ruleSha256 = recordHash({ rule: state.rule });
+        state.reason = failure.reason;
+      } else if (
+        approval.unsandboxedOnce === true &&
+        options.mode !== "interactive"
+      ) {
+        state.decision = "deny";
+        state.rule = "sandbox.unsandboxed_forbidden";
+        state.ruleSha256 = recordHash({ rule: state.rule });
+        state.reason =
+          "single-call unsandboxed execution is only permitted in interactive sessions";
+      } else {
+        state.decision = "allow";
+        if (approval.unsandboxedOnce === true) {
+          unsandboxedOnce = true;
+        }
+      }
+    }
+  }
+  return { approvalEvidence, reviewerEvidence, unsandboxedOnce };
+}
+
+function createUserBashOperations(input: {
+  sandbox: ShellProvider;
+  command: string;
+  toolCallId: string;
+  finalRule: string;
+  finalRuleSha256: string;
+  policy: PolicyDecision;
+  approvalEvidence: EvidenceRecord["approval"];
+  reviewerEvidence: EvidenceRecord["reviewer"];
+  autonomyEvidence: () => AutonomyEvidence | null;
+  basisForRun: string[];
+  options: ToolWrapOptions;
+}): BashOperations {
+  const {
+    sandbox,
+    command,
+    toolCallId,
+    finalRule,
+    finalRuleSha256,
+    policy,
+    approvalEvidence,
+    reviewerEvidence,
+    autonomyEvidence,
+    basisForRun,
+    options,
+  } = input;
+  return {
+    async exec(actualCommand, cwd, executionOptions) {
+      const start = performance.now();
+      try {
+        const result = await sandbox.execCommand(actualCommand, cwd, {
+          onData: executionOptions.onData,
+          ...(executionOptions.signal !== undefined
+            ? { signal: executionOptions.signal }
+            : {}),
+          ...(executionOptions.timeout !== undefined
+            ? { timeout: executionOptions.timeout }
+            : {}),
+          env: agentShellEnvironment(executionOptions.env),
+        });
+        const durationMs = Math.max(0, Math.round(performance.now() - start));
+        await options.ledger.append(
+          baseRecord(options, {
+            source: "user_bash",
+            tool: "user_bash",
+            toolCallId,
+            decision: "allow",
+            rule: finalRule,
+            ruleSha256: finalRuleSha256,
+            policyLayers: policy.layers,
+            approval: approvalEvidence,
+            reviewer: reviewerEvidence,
+            autonomy: autonomyEvidence(),
+            command,
+            commandArgv: null,
+            pathTarget: null,
+            sandbox: sandbox.descriptor,
+            coverage: sandbox.sandboxed ? "enforced" : "uncovered",
+            coverageBasis: basisForRun,
+            exitCode: result.exitCode,
+            durationMs,
+            beforeSha256: null,
+            afterSha256: null,
+            diffSha256: null,
+            outputRef: null,
+            outputSha256: outputSha(result.output),
+            outputPreview: result.output.slice(0, 4_096),
+            emptyResult: null,
+            executor: result.executor,
+          }),
+        );
+        await options.onUserBashResult?.({
+          command,
+          output: result.output,
+          exitCode: result.exitCode,
+          cancelled: result.cancelled,
+          timedOut: result.timedOut,
+        });
+        if (result.cancelled) {
+          throw new Error("aborted");
+        }
+        return { exitCode: result.exitCode };
+      } catch (error) {
+        if (error instanceof Error && error.message === "aborted") {
+          throw error;
+        }
+        const message = `user_bash failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`;
+        await options.ledger.append(
+          baseRecord(options, {
+            source: "user_bash",
+            tool: "user_bash",
+            toolCallId,
+            decision: "allow",
+            rule: finalRule,
+            ruleSha256: finalRuleSha256,
+            policyLayers: policy.layers,
+            approval: approvalEvidence,
+            reviewer: reviewerEvidence,
+            autonomy: autonomyEvidence(),
+            command,
+            commandArgv: null,
+            pathTarget: null,
+            sandbox: sandbox.descriptor,
+            coverage: sandbox.sandboxed ? "enforced" : "uncovered",
+            coverageBasis: basisForRun,
+            exitCode: null,
+            durationMs: Math.max(0, Math.round(performance.now() - start)),
+            beforeSha256: null,
+            afterSha256: null,
+            diffSha256: null,
+            outputRef: null,
+            outputSha256: outputSha(message),
+            outputPreview: message,
+            emptyResult: null,
+            executor: sandbox.sandboxed ? "srt" : "direct",
+          }),
+        );
+        await options.onUserBashFailure?.(message);
+        throw error;
+      }
+    },
+  };
+}
 
 export async function wrapUserBashCommand(
   command: string,
@@ -173,7 +454,6 @@ export async function wrapUserBashCommand(
     cwd: options.cwd,
   });
   const scopedRule = gate.scoped_rule;
-  let budgetExceeded: EvidenceRecord["budget_exceeded"];
   const executionState = executionStateFor(options);
   const escalated = applyShellEscalations({
     tool: "user_bash",
@@ -186,207 +466,62 @@ export async function wrapUserBashCommand(
       ? { forceShellApproval: options.forceShellApproval }
       : {}),
   });
-  let finalDecision = escalated.decision;
-  let finalRule = gate.rule;
-  let finalRuleSha256 = gate.rule_sha256;
-  let finalReason = gate.reason;
+  const decisionState: DecisionState = {
+    decision: escalated.decision,
+    rule: gate.rule,
+    ruleSha256: gate.rule_sha256,
+    reason: gate.reason,
+    budgetExceeded: undefined,
+  };
   const consultApproval = escalated.consultApproval;
   const taintEscalated = escalated.taintEscalated;
   const degradedShellEscalated = escalated.degradedShellEscalated;
   const loopArgv = canonicalShellArgv("user_bash", {}, command);
   const autonomyEvidence = () =>
     autonomy === null ? null : autonomy.evidence(scopedRule);
-  if (sandboxProvider === null) {
-    if (finalDecision !== "deny") {
-      finalDecision = "deny";
-      finalRule = "sandbox.unavailable";
-      finalRuleSha256 = recordHash({ rule: finalRule });
-      finalReason =
-        typeof options.shellUnavailableReason === "function"
-          ? options.shellUnavailableReason()
-          : (options.shellUnavailableReason ??
-            defaultShellUnavailableReason("required"));
-    }
+  if (sandboxProvider === null && decisionState.decision !== "deny") {
+    decisionState.decision = "deny";
+    decisionState.rule = "sandbox.unavailable";
+    decisionState.ruleSha256 = recordHash({ rule: decisionState.rule });
+    decisionState.reason =
+      typeof options.shellUnavailableReason === "function"
+        ? options.shellUnavailableReason()
+        : (options.shellUnavailableReason ??
+          defaultShellUnavailableReason("required"));
   }
 
-  if (finalDecision !== "deny" && loopArgv !== null) {
-    const fingerprint = loopFingerprint("user_bash", loopArgv, options.cwd);
-    if (executionState.lastLoopFingerprint === fingerprint) {
-      executionState.repeatCount += 1;
-    } else {
-      executionState.lastLoopFingerprint = fingerprint;
-      executionState.repeatCount = 1;
-    }
-    const threshold = 3;
-    if (executionState.repeatCount > threshold) {
-      finalDecision = "deny";
-      finalRule = "loop_guard";
-      finalRuleSha256 = recordHash({ rule: finalRule });
-      finalReason = `the same command repeated ${executionState.repeatCount} times in a row (threshold ${threshold})`;
-      await options.onExecutionEvent?.("loop_guard", {
-        run_id: options.runId,
-        tool: "user_bash",
-        canonical_argv: [...loopArgv],
-        cwd: normalizeAbsolute(options.cwd),
-        repeat_count: executionState.repeatCount,
-        threshold,
-        decision: "deny",
-      });
-    }
-  }
+  await applyLoopAndBudgetGuards({
+    toolName: "user_bash",
+    loopArgv,
+    options,
+    executionState,
+    state: decisionState,
+  });
 
-  if (finalDecision !== "deny") {
-    const maxToolCalls = options.budget?.maxToolCalls;
-    if (
-      maxToolCalls !== undefined &&
-      executionState.usedToolCalls >= maxToolCalls
-    ) {
-      budgetExceeded = {
-        run_id: options.runId,
-        limit_kind: "tool_calls",
-        limit: maxToolCalls,
-        used: executionState.usedToolCalls,
-        action: "reject_call",
-      };
-      finalDecision = "deny";
-      finalRule = "budget.tool_calls";
-      finalRuleSha256 = recordHash({ rule: finalRule });
-      finalReason = `tool call budget exhausted (${executionState.usedToolCalls}/${maxToolCalls}); the call was not executed`;
-      await options.onExecutionEvent?.("budget/exceeded", budgetExceeded);
-    } else {
-      const maxWallMs = options.budget?.maxWallMs;
-      const elapsedMs = Math.max(
-        0,
-        Math.round(performance.now() - executionState.wallStartedAt),
-      );
-      if (maxWallMs !== undefined && elapsedMs >= maxWallMs) {
-        budgetExceeded = {
-          run_id: options.runId,
-          limit_kind: "wall_ms",
-          limit: maxWallMs,
-          used: elapsedMs,
-          action: "abort_run",
-        };
-        finalDecision = "deny";
-        finalRule = "budget.wall_ms";
-        finalRuleSha256 = recordHash({ rule: finalRule });
-        finalReason = `wall-clock budget exhausted (${elapsedMs}/${maxWallMs} ms); the call was not executed`;
-        await options.onExecutionEvent?.("budget/exceeded", budgetExceeded);
-        await options.onBudgetAbort?.();
-      } else {
-        executionState.usedToolCalls += 1;
-      }
-    }
-  }
-
-  if (finalDecision !== "deny" && consultApproval) {
-    const approvalArgv = exactApprovalArgv("user_bash", command, null);
-    const baseReason = approvalReason(
+  if (decisionState.decision !== "deny" && consultApproval) {
+    const approvalResult = await resolveUserBashApproval({
+      command,
+      toolCallId,
       policy,
-      gate.reason,
-      options.networkAllowedDomains,
-      options.networkDeniedDomains,
-    );
-    const requestReason = formatEscalatedApprovalReason({
-      baseReason,
+      gate,
+      approvalMode,
+      sandboxProvider,
       taintEscalated,
       degradedShellEscalated,
-      taintedBy: executionState.taintedBy,
+      executionState,
+      options,
+      state: decisionState,
     });
-    const reviewer = options.reviewer ?? null;
-    let review: ReviewResult | null = null;
-    if (
-      !taintEscalated &&
-      reviewer !== null &&
-      approvalMode === "auto" &&
-      gate.rule !== "scoped.unmatched" &&
-      canReviewerResolveApproval(gate.approval_class)
-    ) {
-      try {
-        review = await reviewer.review({
-          tool: "user_bash",
-          command,
-          argv: approvalArgv,
-          cwd: options.cwd,
-          path: null,
-          approvalClass: gate.approval_class,
-          policyRule: policy.rule,
-          policyReason: policy.reason,
-          approvalReason: requestReason,
-          argsPreview: null,
-          argsSha256: null,
-          diffSha256: null,
-        });
-      } catch {
-        review = null;
-      }
-      if (review !== null) {
-        reviewerEvidence = review.evidence;
-      }
-    }
-    let reviewResolved = false;
-    if (review !== null && review.decision === "allow") {
-      finalDecision = "allow";
-      finalRule = "reviewer.model.allow";
-      finalRuleSha256 = recordHash({ rule: finalRule });
-      finalReason = `reviewer allowed: ${review.reason}`;
-      reviewResolved = true;
-    } else if (review !== null && review.decision === "deny") {
-      finalDecision = "deny";
-      finalRule = "reviewer.model.deny";
-      finalRuleSha256 = recordHash({ rule: finalRule });
-      finalReason = `reviewer denied: ${review.reason}`;
-      reviewResolved = true;
-    }
-    if (!reviewResolved) {
-      if (options.approval === null || options.approval === undefined) {
-        finalDecision = "deny";
-        finalRule =
-          review === null ? "approval.unavailable" : "reviewer.abstained";
-        finalRuleSha256 = recordHash({ rule: finalRule });
-        finalReason =
-          review === null
-            ? gate.reason
-            : `reviewer abstained and no interactive approval channel is available: ${review.reason}`;
-      } else {
-        const approval = await options.approval.request({
-          sessionId: options.sessionId,
-          workerId: options.workerId ?? "local",
-          toolCallId,
-          tool: "user_bash",
-          command,
-          ...(approvalArgv === null
-            ? {}
-            : { argv: approvalArgv, cwd: options.cwd }),
-          reason: requestReason,
-          coveragePreview: coveragePreview("user_bash", sandboxProvider)!,
-        });
-        approvalEvidence = approval.evidence;
-        await recordApprovalAnswer(options, approval.answer);
-        if (!approval.approved) {
-          const failure = approvalFailure(approval);
-          finalDecision = "deny";
-          finalRule = failure.rule;
-          finalRuleSha256 = recordHash({ rule: finalRule });
-          finalReason = failure.reason;
-        } else if (
-          approval.unsandboxedOnce === true &&
-          options.mode !== "interactive"
-        ) {
-          finalDecision = "deny";
-          finalRule = "sandbox.unsandboxed_forbidden";
-          finalRuleSha256 = recordHash({ rule: finalRule });
-          finalReason =
-            "single-call unsandboxed execution is only permitted in interactive sessions";
-        } else {
-          finalDecision = "allow";
-          if (approval.unsandboxedOnce === true) {
-            unsandboxedOnce = true;
-          }
-        }
-      }
-    }
+    approvalEvidence = approvalResult.approvalEvidence;
+    reviewerEvidence = approvalResult.reviewerEvidence;
+    unsandboxedOnce = approvalResult.unsandboxedOnce;
   }
+
+  const finalDecision = decisionState.decision;
+  const finalRule = decisionState.rule;
+  const finalRuleSha256 = decisionState.ruleSha256;
+  const finalReason = decisionState.reason;
+  const budgetExceeded = decisionState.budgetExceeded;
 
   const guidance = approvalEvidence?.guidance;
   const denialMessage =
@@ -441,104 +576,19 @@ export async function wrapUserBashCommand(
       : preferHostUserBash
         ? ["policy", "user-bash-uncovered"]
         : ["policy", "unsandboxed"];
-  const operations: BashOperations = {
-    async exec(actualCommand, cwd, executionOptions) {
-      const start = performance.now();
-      try {
-        const result = await sandbox.execCommand(actualCommand, cwd, {
-          onData: executionOptions.onData,
-          ...(executionOptions.signal !== undefined
-            ? { signal: executionOptions.signal }
-            : {}),
-          ...(executionOptions.timeout !== undefined
-            ? { timeout: executionOptions.timeout }
-            : {}),
-          env: agentShellEnvironment(executionOptions.env),
-        });
-        const durationMs = Math.max(0, Math.round(performance.now() - start));
-        await options.ledger.append(
-          baseRecord(options, {
-            source: "user_bash",
-            tool: "user_bash",
-            toolCallId,
-            decision: "allow",
-            rule: finalRule,
-            ruleSha256: finalRuleSha256,
-            policyLayers: policy.layers,
-            approval: approvalEvidence,
-            reviewer: reviewerEvidence,
-            autonomy: autonomyEvidence(),
-            command,
-            commandArgv: null,
-            pathTarget: null,
-            sandbox: sandbox.descriptor,
-            coverage: sandbox.sandboxed ? "enforced" : "uncovered",
-            coverageBasis: basisForRun,
-            exitCode: result.exitCode,
-            durationMs,
-            beforeSha256: null,
-            afterSha256: null,
-            diffSha256: null,
-            outputRef: null,
-            outputSha256: outputSha(result.output),
-            outputPreview: result.output.slice(0, 4_096),
-            emptyResult: null,
-            executor: result.executor,
-          }),
-        );
-        await options.onUserBashResult?.({
-          command,
-          output: result.output,
-          exitCode: result.exitCode,
-          cancelled: result.cancelled,
-          timedOut: result.timedOut,
-        });
-        if (result.cancelled) {
-          throw new Error("aborted");
-        }
-        return { exitCode: result.exitCode };
-      } catch (error) {
-        if (error instanceof Error && error.message === "aborted") {
-          throw error;
-        }
-        const message = `user_bash failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`;
-        await options.ledger.append(
-          baseRecord(options, {
-            source: "user_bash",
-            tool: "user_bash",
-            toolCallId,
-            decision: "allow",
-            rule: finalRule,
-            ruleSha256: finalRuleSha256,
-            policyLayers: policy.layers,
-            approval: approvalEvidence,
-            reviewer: reviewerEvidence,
-            autonomy: autonomyEvidence(),
-            command,
-            commandArgv: null,
-            pathTarget: null,
-            sandbox: sandbox.descriptor,
-            coverage: sandbox.sandboxed ? "enforced" : "uncovered",
-            coverageBasis: basisForRun,
-            exitCode: null,
-            durationMs: Math.max(0, Math.round(performance.now() - start)),
-            beforeSha256: null,
-            afterSha256: null,
-            diffSha256: null,
-            outputRef: null,
-            outputSha256: outputSha(message),
-            outputPreview: message,
-            emptyResult: null,
-            executor: sandbox.sandboxed ? "srt" : "direct",
-          }),
-        );
-        await options.onUserBashFailure?.(message);
-        throw error;
-      }
-    },
-  };
+  const operations = createUserBashOperations({
+    sandbox,
+    command,
+    toolCallId,
+    finalRule,
+    finalRuleSha256,
+    policy,
+    approvalEvidence,
+    reviewerEvidence,
+    autonomyEvidence,
+    basisForRun,
+    options,
+  });
   return { operations };
 }
 

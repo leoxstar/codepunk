@@ -555,6 +555,65 @@ const SANDBOX_LOOSENESS: Record<SandboxMode, number> = {
   uncovered: 1,
 };
 
+const ENVIRONMENT_CONFIG_BINDINGS: readonly [
+  envVar: string,
+  key: string,
+  kind: "string" | "number" | "number-or-null" | "boolean",
+][] = [
+  ["CODEPUNK_MODEL_PROVIDER", "model.provider", "string"],
+  ["CODEPUNK_MODEL_ID", "model.id", "string"],
+  ["CODEPUNK_MODEL_THINKING", "model.thinking", "string"],
+  ["CODEPUNK_TUI_MODE", "tui.mode", "string"],
+  ["CODEPUNK_APPROVAL_MODE", "approval.mode", "string"],
+  ["CODEPUNK_APPROVAL_REVIEWER", "approval.reviewer", "string"],
+  ["CODEPUNK_APPROVAL_REVIEWER_MODEL", "approval.reviewer_model", "string"],
+  [
+    "CODEPUNK_APPROVAL_REVIEWER_TIMEOUT_MS",
+    "approval.reviewer_timeout_ms",
+    "number",
+  ],
+  ["CODEPUNK_SANDBOX_MODE", "sandbox.mode", "string"],
+  [
+    "CODEPUNK_NETWORK_MAX_REQUESTS",
+    "sandbox.network_max_requests",
+    "number-or-null",
+  ],
+  ["CODEPUNK_NETWORK_MAX_BYTES", "sandbox.network_max_bytes", "number-or-null"],
+  ["CODEPUNK_FILESYSTEM_MODE", "filesystem.mode", "string"],
+  ["CODEPUNK_AUTONOMY", "autonomy.profile", "string"],
+  ["CODEPUNK_SCOPED_RULES", "autonomy.scoped_rules", "string"],
+  ["CODEPUNK_MEMORY_ENABLED", "memory.enabled", "boolean"],
+  ["CODEPUNK_BUDGET_MAX_TOKENS", "budget.max_tokens", "number"],
+  ["CODEPUNK_BUDGET_MAX_COST_USD", "budget.max_cost_usd", "number"],
+  ["CODEPUNK_BUDGET_MAX_TOOL_CALLS", "budget.max_tool_calls", "number"],
+  ["CODEPUNK_BUDGET_MAX_WALL_MS", "budget.max_wall_ms", "number"],
+  ["CODEPUNK_MEMORY_MAX_TOKENS", "memory.max_tokens", "number"],
+  ["CODEPUNK_TELEMETRY_MODE", "telemetry.mode", "string"],
+];
+
+function parseEnvironmentBinding(
+  envVar: string,
+  key: string,
+  kind: "string" | "number" | "number-or-null" | "boolean",
+  raw: string,
+): unknown {
+  if (kind === "boolean") {
+    if (raw !== "true" && raw !== "false") {
+      throw new ConfigError(`${envVar} must be true or false`, key);
+    }
+    return raw === "true";
+  }
+  const coerced: TomlValue =
+    kind === "number"
+      ? Number(raw)
+      : kind === "number-or-null"
+        ? raw === "null"
+          ? "null"
+          : Number(raw)
+        : raw;
+  return validateValue(key, coerced, KEY_SPECS.get(key)!);
+}
+
 export function applyEnvironment(
   target: CodepunkConfig,
   environment: NodeJS.ProcessEnv,
@@ -566,262 +625,60 @@ export function applyEnvironment(
     filesystem: target.filesystem.mode,
     sandbox: target.sandbox.mode,
   };
-  const mappings: Array<[string, string, (value: string) => unknown]> = [
-    [
-      "CODEPUNK_MODEL_PROVIDER",
-      "model.provider",
-      (value) =>
-        validateValue(
-          "model.provider",
-          value,
-          KEY_SPECS.get("model.provider")!,
-        ),
-    ],
-    [
-      "CODEPUNK_MODEL_ID",
-      "model.id",
-      (value) => validateValue("model.id", value, KEY_SPECS.get("model.id")!),
-    ],
-    [
-      "CODEPUNK_MODEL_THINKING",
-      "model.thinking",
-      (value) => {
-        const spec = KEY_SPECS.get("model.thinking")!;
-        return validateValue("model.thinking", value, spec);
-      },
-    ],
-    [
-      "CODEPUNK_TUI_MODE",
-      "tui.mode",
-      (value) => validateValue("tui.mode", value, KEY_SPECS.get("tui.mode")!),
-    ],
-    [
-      "CODEPUNK_APPROVAL_MODE",
-      "approval.mode",
-      (value) =>
-        validateValue("approval.mode", value, KEY_SPECS.get("approval.mode")!),
-    ],
-    [
-      "CODEPUNK_APPROVAL_REVIEWER",
-      "approval.reviewer",
-      (value) =>
-        validateValue(
-          "approval.reviewer",
-          value,
-          KEY_SPECS.get("approval.reviewer")!,
-        ),
-    ],
-    [
-      "CODEPUNK_APPROVAL_REVIEWER_MODEL",
-      "approval.reviewer_model",
-      (value) =>
-        validateValue(
-          "approval.reviewer_model",
-          value,
-          KEY_SPECS.get("approval.reviewer_model")!,
-        ),
-    ],
-    [
-      "CODEPUNK_APPROVAL_REVIEWER_TIMEOUT_MS",
-      "approval.reviewer_timeout_ms",
-      (value) =>
-        validateValue(
-          "approval.reviewer_timeout_ms",
-          Number(value),
-          KEY_SPECS.get("approval.reviewer_timeout_ms")!,
-        ),
-    ],
-    [
-      "CODEPUNK_SANDBOX_MODE",
-      "sandbox.mode",
-      (value) =>
-        validateValue("sandbox.mode", value, KEY_SPECS.get("sandbox.mode")!),
-    ],
-    [
-      "CODEPUNK_NETWORK_MAX_REQUESTS",
-      "sandbox.network_max_requests",
-      (value) =>
-        validateValue(
-          "sandbox.network_max_requests",
-          value === "null" ? "null" : Number(value),
-          KEY_SPECS.get("sandbox.network_max_requests")!,
-        ),
-    ],
-    [
-      "CODEPUNK_NETWORK_MAX_BYTES",
-      "sandbox.network_max_bytes",
-      (value) =>
-        validateValue(
-          "sandbox.network_max_bytes",
-          value === "null" ? "null" : Number(value),
-          KEY_SPECS.get("sandbox.network_max_bytes")!,
-        ),
-    ],
-    [
-      "CODEPUNK_FILESYSTEM_MODE",
-      "filesystem.mode",
-      (value) =>
-        validateValue(
-          "filesystem.mode",
-          value,
-          KEY_SPECS.get("filesystem.mode")!,
-        ),
-    ],
-    [
-      "CODEPUNK_AUTONOMY",
-      "autonomy.profile",
-      (value) =>
-        validateValue(
-          "autonomy.profile",
-          value,
-          KEY_SPECS.get("autonomy.profile")!,
-        ),
-    ],
-    [
-      "CODEPUNK_SCOPED_RULES",
-      "autonomy.scoped_rules",
-      (value) =>
-        validateValue(
-          "autonomy.scoped_rules",
-          value,
-          KEY_SPECS.get("autonomy.scoped_rules")!,
-        ),
-    ],
-    [
-      "CODEPUNK_MEMORY_ENABLED",
-      "memory.enabled",
-      (value) => {
-        if (value !== "true" && value !== "false") {
-          throw new ConfigError(
-            "CODEPUNK_MEMORY_ENABLED must be true or false",
-            "memory.enabled",
-          );
-        }
-        return value === "true";
-      },
-    ],
-    [
-      "CODEPUNK_BUDGET_MAX_TOKENS",
-      "budget.max_tokens",
-      (value) =>
-        validateValue(
-          "budget.max_tokens",
-          Number(value),
-          KEY_SPECS.get("budget.max_tokens")!,
-        ),
-    ],
-    [
-      "CODEPUNK_BUDGET_MAX_COST_USD",
-      "budget.max_cost_usd",
-      (value) =>
-        validateValue(
-          "budget.max_cost_usd",
-          Number(value),
-          KEY_SPECS.get("budget.max_cost_usd")!,
-        ),
-    ],
-    [
-      "CODEPUNK_BUDGET_MAX_TOOL_CALLS",
-      "budget.max_tool_calls",
-      (value) =>
-        validateValue(
-          "budget.max_tool_calls",
-          Number(value),
-          KEY_SPECS.get("budget.max_tool_calls")!,
-        ),
-    ],
-    [
-      "CODEPUNK_BUDGET_MAX_WALL_MS",
-      "budget.max_wall_ms",
-      (value) =>
-        validateValue(
-          "budget.max_wall_ms",
-          Number(value),
-          KEY_SPECS.get("budget.max_wall_ms")!,
-        ),
-    ],
-    [
-      "CODEPUNK_MEMORY_MAX_TOKENS",
-      "memory.max_tokens",
-      (value) => {
-        const number = Number(value);
-        return validateValue(
-          "memory.max_tokens",
-          number,
-          KEY_SPECS.get("memory.max_tokens")!,
-        );
-      },
-    ],
-    [
-      "CODEPUNK_TELEMETRY_MODE",
-      "telemetry.mode",
-      (value) =>
-        validateValue(
-          "telemetry.mode",
-          value,
-          KEY_SPECS.get("telemetry.mode")!,
-        ),
-    ],
-  ];
-  for (const [name, key, transform] of mappings) {
-    const value = environment[name];
+  for (const [envVar, key, kind] of ENVIRONMENT_CONFIG_BINDINGS) {
+    const value = environment[envVar];
     if (value !== undefined) {
-      assignNested(target, key, transform(value));
+      assignNested(
+        target,
+        key,
+        parseEnvironmentBinding(envVar, key, kind, value),
+      );
     }
   }
 
   // An environment variable is the one layer a project file cannot set. It may
   // still only tighten a trust axis silently; a loosening relative to the file
   // layers is reported so `codepunk config` and the startup warnings show it.
-  const loosened: Array<[string, string, string]> = [];
-  if (
-    environment["CODEPUNK_APPROVAL_MODE"] !== undefined &&
-    APPROVAL_LOOSENESS[target.approval.mode] >
-      APPROVAL_LOOSENESS[fileLayers.approval]
-  ) {
-    loosened.push([
+  const loosenChecks: Array<[string, string, string, string, boolean]> = [
+    [
       "CODEPUNK_APPROVAL_MODE",
       "approval.mode",
-      `${fileLayers.approval} -> ${target.approval.mode}`,
-    ]);
-  }
-  if (
-    environment["CODEPUNK_AUTONOMY"] !== undefined &&
-    AUTONOMY_LOOSENESS[target.autonomy.profile] >
-      AUTONOMY_LOOSENESS[fileLayers.autonomy]
-  ) {
-    loosened.push([
+      fileLayers.approval,
+      target.approval.mode,
+      APPROVAL_LOOSENESS[target.approval.mode] >
+        APPROVAL_LOOSENESS[fileLayers.approval],
+    ],
+    [
       "CODEPUNK_AUTONOMY",
       "autonomy.profile",
-      `${fileLayers.autonomy} -> ${target.autonomy.profile}`,
-    ]);
-  }
-  if (
-    environment["CODEPUNK_FILESYSTEM_MODE"] !== undefined &&
-    FILESYSTEM_LOOSENESS[target.filesystem.mode] >
-      FILESYSTEM_LOOSENESS[fileLayers.filesystem]
-  ) {
-    loosened.push([
+      fileLayers.autonomy,
+      target.autonomy.profile,
+      AUTONOMY_LOOSENESS[target.autonomy.profile] >
+        AUTONOMY_LOOSENESS[fileLayers.autonomy],
+    ],
+    [
       "CODEPUNK_FILESYSTEM_MODE",
       "filesystem.mode",
-      `${fileLayers.filesystem} -> ${target.filesystem.mode}`,
-    ]);
-  }
-  if (
-    environment["CODEPUNK_SANDBOX_MODE"] !== undefined &&
-    SANDBOX_LOOSENESS[target.sandbox.mode] >
-      SANDBOX_LOOSENESS[fileLayers.sandbox]
-  ) {
-    loosened.push([
+      fileLayers.filesystem,
+      target.filesystem.mode,
+      FILESYSTEM_LOOSENESS[target.filesystem.mode] >
+        FILESYSTEM_LOOSENESS[fileLayers.filesystem],
+    ],
+    [
       "CODEPUNK_SANDBOX_MODE",
       "sandbox.mode",
-      `${fileLayers.sandbox} -> ${target.sandbox.mode}`,
-    ]);
-  }
-  for (const [variable, key, change] of loosened) {
-    warnings.push(
-      `environment override ${variable} loosens ${key} (${change})`,
-    );
+      fileLayers.sandbox,
+      target.sandbox.mode,
+      SANDBOX_LOOSENESS[target.sandbox.mode] >
+        SANDBOX_LOOSENESS[fileLayers.sandbox],
+    ],
+  ];
+  for (const [variable, key, before, after, isLoosened] of loosenChecks) {
+    if (environment[variable] !== undefined && isLoosened) {
+      warnings.push(
+        `environment override ${variable} loosens ${key} (${before} -> ${after})`,
+      );
+    }
   }
 }
 

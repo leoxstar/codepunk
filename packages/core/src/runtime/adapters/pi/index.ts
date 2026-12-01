@@ -5,30 +5,19 @@ import {
   createAgentSessionFromServices,
   createAgentSessionServices,
   type AgentSession,
-  type AgentSessionEvent,
   type AgentSessionServices,
-  type ExtensionError,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { AgentState, PlanStep, TodoItem } from "codepunk-protocol";
+import type { PlanStep, TodoItem } from "codepunk-protocol";
 import {
   loadContext,
   truncateContextAtTurnBoundary,
 } from "../../../state/context/index.ts";
-import {
-  isFallbackModel,
-  modelReference,
-} from "../../../state/model/fallback.ts";
-import {
-  summarizeModelUsage,
-  summarizeSessionModelUsage,
-} from "../../../state/model/index.ts";
-import { createUlid } from "../../../platform/hash.ts";
+import { isFallbackModel } from "../../../state/model/fallback.ts";
 import { normalizeAbsolute } from "../../../platform/path.ts";
 import {
   isBenignTailEventKind,
   type SessionStore,
-  type SessionWriter,
 } from "../../../state/session/index.ts";
 import {
   createCodepunkToolDefinitions,
@@ -40,11 +29,6 @@ import {
   wrapToolDefinitions,
   type ToolWrapOptions,
 } from "../../wrap/index.ts";
-import {
-  activeToolNamesForWrapped,
-  buildExtraToolDefinitions,
-  executePluginProductTool,
-} from "./tool-bridge.ts";
 import { configureHostModelSelection } from "./fallback-setup.ts";
 import {
   additionalExtensionPaths,
@@ -58,12 +42,16 @@ import {
   setHostEnvironment,
 } from "./isolation.ts";
 import { createProductExtension } from "./product-extension.ts";
+import { PRODUCT_SYSTEM_SECTION, renderRuntimeEnvironment } from "./prompt.ts";
 import {
-  PRODUCT_SYSTEM_SECTION,
-  renderRuntimeEnvironment,
-  retryErrorEvidence,
-} from "./prompt.ts";
-import { createSessionSummarizer } from "./summary.ts";
+  createHostRunController,
+  type HostRunController,
+} from "./run-lifecycle.ts";
+import {
+  activeToolNamesForWrapped,
+  buildExtraToolDefinitions,
+  executePluginProductTool,
+} from "./tool-bridge.ts";
 import {
   HostIsolationError,
   type CreatePiHostOptions,
@@ -81,6 +69,389 @@ export {
   type PiHost,
   type ToolRegistrySnapshot,
 };
+
+function createPiHostHandle(input: {
+  options: CreatePiHostOptions;
+  cwd: string;
+  codepunkHome: string;
+  session: AgentSession;
+  services: AgentSessionServices;
+  sessionManager: SessionManager;
+  sessionModel: CreatePiHostOptions["model"];
+  fallbackModels: PiHost["fallbackModels"];
+  baseDefinitions: readonly ToolDefinition<any, any, any>[];
+  wrapped: ToolDefinition<any, any, any>[];
+  wrapOptions: ToolWrapOptions;
+  buildExtraDefinitions: (
+    rawExtra: readonly ToolDefinition<any, any, any>[],
+  ) => ToolDefinition<any, any, any>[];
+  appendSystemPrompt: string[];
+  extraInstructionIndex: number;
+  allowedExtensionPaths: string[];
+  validate: () => ToolRegistrySnapshot;
+  lifecycle: HostRunController;
+  getUnsubscribeRetryEvents: () => (() => void) | null;
+  clearUnsubscribeRetryEvents: () => void;
+  restoreEnvironment: () => void;
+}): PiHost {
+  const {
+    options,
+    cwd,
+    codepunkHome,
+    session,
+    services,
+    sessionManager,
+    sessionModel,
+    fallbackModels,
+    baseDefinitions,
+    wrapped,
+    wrapOptions,
+    buildExtraDefinitions,
+    appendSystemPrompt,
+    extraInstructionIndex,
+    allowedExtensionPaths,
+    validate,
+    lifecycle,
+    getUnsubscribeRetryEvents,
+    clearUnsubscribeRetryEvents,
+    restoreEnvironment,
+  } = input;
+  let disposed = false;
+  const wrappedToolNames = wrapped.map((definition) => definition.name);
+
+  const replaceExtraTools = async (
+    tools: readonly ToolDefinition<any, any, any>[],
+  ): Promise<void> => {
+    const preparedExtra = buildExtraDefinitions(tools);
+    const wrappedExtra = await wrapToolDefinitions(preparedExtra, wrapOptions);
+    wrapped.splice(
+      baseDefinitions.length,
+      wrapped.length - baseDefinitions.length,
+      ...wrappedExtra,
+    );
+    wrappedToolNames.splice(
+      0,
+      wrappedToolNames.length,
+      ...wrapped.map((definition) => definition.name),
+    );
+  };
+  const replaceExtraInstruction = (text: string): void => {
+    if (appendSystemPrompt.length > extraInstructionIndex) {
+      if (text.length === 0) {
+        appendSystemPrompt.splice(extraInstructionIndex);
+      } else {
+        appendSystemPrompt[extraInstructionIndex] = text;
+      }
+      return;
+    }
+    if (text.length > 0) {
+      appendSystemPrompt.push(text);
+    }
+  };
+  const replaceExtensionPaths = (paths: readonly string[]): void => {
+    const normalized = paths.map((candidate) => normalizeAbsolute(candidate));
+    const loaderPaths = additionalExtensionPaths(services.resourceLoader);
+    allowedExtensionPaths.splice(
+      0,
+      allowedExtensionPaths.length,
+      ...normalized,
+    );
+    loaderPaths.splice(0, loaderPaths.length, ...normalized);
+  };
+
+  return {
+    session,
+    services,
+    sessionManager,
+    wrappedToolNames,
+    primaryModel:
+      sessionModel !== undefined && !isFallbackModel(sessionModel)
+        ? sessionModel
+        : options.model,
+    fallbackModels,
+    get currentRunId(): string {
+      return lifecycle.getCurrentRunId();
+    },
+    async setModel(modelRef: string): Promise<void> {
+      const separator = modelRef.indexOf("/");
+      if (separator <= 0 || separator === modelRef.length - 1) {
+        throw new Error(
+          `model reference must be provider/modelId: ${modelRef}`,
+        );
+      }
+      const providerId = modelRef.slice(0, separator);
+      const modelId = modelRef.slice(separator + 1);
+      const model = session.modelRuntime.getModel(providerId, modelId);
+      if (model === undefined) {
+        throw new Error(`model is not available: ${modelRef}`);
+      }
+      await session.setModel(model);
+    },
+    replaceExtraTools,
+    replaceExtraInstruction,
+    replaceExtensionPaths,
+    validateToolRegistry: validate,
+    beginRun: lifecycle.beginRun,
+    endRun: lifecycle.endRun,
+    saveAgentState: lifecycle.saveHostAgentState,
+    async recordEvent(kind, data): Promise<void> {
+      await lifecycle.appendEvent(kind, data);
+    },
+    async executeProductToolAsPlugin(call) {
+      return executePluginProductTool({
+        session,
+        baseDefinitions,
+        wrapOptions,
+        currentRunId: lifecycle.getCurrentRunId(),
+        cwd,
+        call,
+      });
+    },
+    async dispose(): Promise<void> {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      let failure: unknown;
+      try {
+        await session.abort().catch(() => undefined);
+        await session.waitForIdle().catch(() => undefined);
+        await lifecycle.getRetryEventTail();
+        getUnsubscribeRetryEvents()?.();
+        clearUnsubscribeRetryEvents();
+        const retryFailure = lifecycle.getRetryEventFailure();
+        if (retryFailure !== null) {
+          failure ??= retryFailure;
+        }
+        await lifecycle.endRun("cancelled", "host_dispose").catch((error) => {
+          failure ??= error;
+        });
+        await lifecycle.saveHostAgentState().catch((error) => {
+          failure ??= error;
+        });
+        session.dispose();
+      } catch (error) {
+        failure = error;
+      } finally {
+        getUnsubscribeRetryEvents()?.();
+        clearUnsubscribeRetryEvents();
+        try {
+          await assertNoPiSessionFiles(codepunkHome);
+          await lifecycle.getWriter()?.release();
+        } finally {
+          restoreEnvironment();
+          if (options.closeSandbox !== false) {
+            await resolveSandbox(options.sandbox)?.close?.();
+          }
+        }
+      }
+      if (failure !== undefined) {
+        throw failure;
+      }
+    },
+  };
+}
+
+function buildHostWrapAndExtension(input: {
+  options: CreatePiHostOptions;
+  cwd: string;
+  codepunkHome: string;
+  store: CreatePiHostOptions["sessionStore"] | null;
+  lifecycle: HostRunController;
+}) {
+  const { options, cwd, codepunkHome, lifecycle } = input;
+  const store = input.store ?? null;
+  const runtimeFacts = options.runtimeFacts;
+  const currentRuntimeEnvironment =
+    runtimeFacts === undefined
+      ? null
+      : (): string =>
+          renderRuntimeEnvironment(
+            typeof runtimeFacts.now === "function"
+              ? runtimeFacts.now()
+              : runtimeFacts.now,
+            runtimeFacts.timeZone,
+          );
+  const productHookState: ProductHookState = {
+    session: null,
+    assertRegistry: () => {},
+  };
+
+  const executionState = createToolExecutionState(lifecycle.getCurrentRunId());
+  const wrapOptions: ToolWrapOptions = {
+    ...options,
+    cwd,
+    runId: lifecycle.getCurrentRunId(),
+    executionState,
+    ...(options.disableUserBash !== undefined
+      ? { disableUserBash: options.disableUserBash }
+      : {}),
+    ...(options.memory !== null && options.memory !== undefined
+      ? { memoryCap: options.memory.maxTokens }
+      : {}),
+    onApprovalAnswer: async (answer) => {
+      await lifecycle.appendEvent("approval/answer", answer);
+    },
+    onPluginToolCall: async (event) => {
+      await lifecycle.appendEvent("plugin/tool_call", event);
+    },
+    onMemorySearch: async (retrieval) => {
+      await lifecycle.appendEvent("memory/retrieve", {
+        ids: retrieval.ids,
+        hashes: retrieval.hashes,
+        cap: retrieval.cap,
+        truncated: retrieval.truncated,
+        digest_sha256: retrieval.digest_sha256,
+      });
+    },
+    onExecutionEvent: async (kind, data) => {
+      await lifecycle.appendEvent(kind, data);
+    },
+    onBudgetAbort: async () => {
+      await lifecycle
+        .getSession()
+        ?.abort()
+        .catch(() => undefined);
+    },
+  };
+  lifecycle.bindWrapOptions(wrapOptions);
+
+  const productExtension = createProductExtension({
+    options,
+    cwd,
+    codepunkHome,
+    store,
+    productHookState,
+    currentRuntimeEnvironment,
+    extensionFailures: lifecycle.extensionFailures,
+    assertNoExtensionFailures: lifecycle.assertNoExtensionFailures,
+    getSession: lifecycle.getSession,
+    getWriter: lifecycle.getWriter,
+    getWrapOptions: () => wrapOptions,
+    getEventAppendTail: lifecycle.getEventAppendTail,
+    getRetryEventTail: lifecycle.getRetryEventTail,
+    getRetryEventFailure: lifecycle.getRetryEventFailure,
+    appendEvent: lifecycle.appendEvent,
+    beginRun: lifecycle.beginRun,
+    endRun: lifecycle.endRun,
+    saveHostAgentState: lifecycle.saveHostAgentState,
+    maybeSummarizeSession: lifecycle.maybeSummarizeSession,
+    syncSessionUsage: lifecycle.syncSessionUsage,
+    maybeExceedBudget: lifecycle.maybeExceedBudget,
+    isBudgetExceeded: lifecycle.isBudgetExceeded,
+    budgetExceededMessage: lifecycle.budgetExceededMessage,
+    getCurrentRunId: lifecycle.getCurrentRunId,
+    getInputRecorded: lifecycle.getInputRecorded,
+    setInputRecorded: lifecycle.setInputRecorded,
+    getLastMemoryDigestSha: lifecycle.getLastMemoryDigestSha,
+    setLastMemoryDigestSha: lifecycle.setLastMemoryDigestSha,
+    getLastAssistantStopReason: lifecycle.getLastAssistantStopReason,
+    setLastAssistantStopReason: lifecycle.setLastAssistantStopReason,
+    getBeforeStopAttempt: lifecycle.getBeforeStopAttempt,
+    setBeforeStopAttempt: lifecycle.setBeforeStopAttempt,
+    getBeforeStopBlockedReason: lifecycle.getBeforeStopBlockedReason,
+    setBeforeStopBlockedReason: lifecycle.setBeforeStopBlockedReason,
+    getLastDirectModel: lifecycle.getLastDirectModel,
+    setLastDirectModel: lifecycle.setLastDirectModel,
+    getLastRoutedModel: lifecycle.getLastRoutedModel,
+  });
+
+  return { productHookState, wrapOptions, productExtension };
+}
+
+function checkBenignTailRecovery(
+  store: SessionStore | null,
+  restore: CreatePiHostOptions["restore"],
+): boolean {
+  if (store === null || restore === undefined || restore === null) {
+    return false;
+  }
+  const coveredSeq = store.metadata.state_covers_seq;
+  const lastSeq = store.lastSeq;
+  if (coveredSeq > lastSeq) {
+    throw new HostIsolationError(
+      "benign tail recovery found a snapshot ahead of the session log",
+    );
+  }
+  if (coveredSeq < lastSeq) {
+    const recoveryEvents = store.allEvents.filter(
+      (event) => event.seq > coveredSeq,
+    );
+    if (
+      recoveryEvents.length === 0 ||
+      recoveryEvents.some((event) => !isBenignTailEventKind(event.kind))
+    ) {
+      throw new HostIsolationError(
+        "benign tail recovery cannot verify the session snapshot coverage",
+      );
+    }
+    return true;
+  }
+  return false;
+}
+
+function createHostWorkCallbacks(
+  store: SessionStore | null,
+  lifecycle: HostRunController,
+) {
+  if (store === null) {
+    return null;
+  }
+  return {
+    runId: lifecycle.getCurrentRunId,
+    currentPlan: () => readWorkState(store.allEvents).plan,
+    currentTodos: () => readWorkState(store.allEvents).todos,
+    persistPlan: async (event: {
+      run_id: string;
+      steps: PlanStep[];
+      explanation: string | null;
+      updated_at: string;
+      sha256: string;
+    }) => {
+      await lifecycle.appendEvent("plan/update", event);
+    },
+    persistTodos: async (event: {
+      run_id: string;
+      items: TodoItem[];
+      updated_at: string;
+      sha256: string;
+    }) => {
+      await lifecycle.appendEvent("todo/update", event);
+    },
+  };
+}
+
+function installHostContextTransform(
+  session: AgentSession,
+  options: CreatePiHostOptions,
+  validate: () => unknown,
+): void {
+  const transformContext = session.agent.transformContext;
+  session.agent.transformContext = async (messages, signal) => {
+    validate();
+    const transformed = transformContext
+      ? await transformContext(messages, signal)
+      : messages;
+    if (options.truncation === null) {
+      return transformed;
+    }
+    const contextWindow = session.model?.contextWindow;
+    if (
+      contextWindow === undefined ||
+      !Number.isSafeInteger(contextWindow) ||
+      contextWindow <= 0
+    ) {
+      return transformed;
+    }
+    const threshold = Math.min(
+      1,
+      Math.max(0, options.truncationThreshold ?? 0.8),
+    );
+    return truncateContextAtTurnBoundary(transformed, {
+      maxTokens: Math.floor(contextWindow * threshold),
+    }).messages;
+  };
+}
 
 export async function createPiHost(
   options: CreatePiHostOptions,
@@ -107,260 +478,8 @@ export async function createPiHost(
   await fs.mkdir(codepunkHome, { recursive: true, mode: 0o700 });
 
   const restoreEnvironment = await setHostEnvironment(codepunkHome);
-  let writer: SessionWriter | null = null;
-  let session: AgentSession | null = null;
-  let services: AgentSessionServices | null = null;
-  let disposed = false;
-
-  let eventAppendTail: Promise<void> = Promise.resolve();
-  const appendEvent = (
-    kind: Parameters<SessionStore["append"]>[0],
-    data: unknown,
-  ): Promise<void> => {
-    const operation = eventAppendTail.then(async () => {
-      if (store === null || writer === null) {
-        return;
-      }
-      await store.append(kind, data);
-    });
-    eventAppendTail = operation.catch(() => undefined);
-    return operation;
-  };
-
-  let retryEventTail: Promise<void> = Promise.resolve();
-  let retryEventFailure: unknown = null;
+  const lifecycle = createHostRunController({ options, store, codepunkHome });
   let unsubscribeRetryEvents: (() => void) | null = null;
-  const queueRetryEvent = (event: AgentSessionEvent): void => {
-    if (event.type !== "auto_retry_start" && event.type !== "auto_retry_end") {
-      return;
-    }
-    const runId = currentRunId;
-    const model = session?.model;
-    const modelRef = model === undefined ? null : modelReference(model);
-    const kind =
-      event.type === "auto_retry_start"
-        ? "model/retry_start"
-        : "model/retry_end";
-    let data: unknown;
-    if (event.type === "auto_retry_start") {
-      const error = retryErrorEvidence(event.errorMessage, codepunkHome);
-      data = {
-        run_id: runId,
-        model: modelRef,
-        attempt: event.attempt,
-        max_attempts: event.maxAttempts,
-        delay_ms: event.delayMs,
-        error_sha256: error.sha256,
-        error_preview: error.preview,
-      };
-    } else {
-      const error =
-        event.finalError === undefined
-          ? null
-          : retryErrorEvidence(event.finalError, codepunkHome);
-      data = {
-        run_id: runId,
-        model: modelRef,
-        attempt: event.attempt,
-        success: event.success,
-        final_error_sha256: error?.sha256 ?? null,
-        final_error_preview: error?.preview ?? null,
-      };
-    }
-    retryEventTail = retryEventTail
-      .then(() => appendEvent(kind, data))
-      .catch((error: unknown) => {
-        retryEventFailure ??= error;
-      });
-  };
-
-  const eventAlreadyExists = (
-    kind: "run/start" | "run/end",
-    runId: string,
-  ): boolean =>
-    store?.allEvents.some(
-      (event) =>
-        event.kind === kind &&
-        "run_id" in event.data &&
-        event.data.run_id === runId,
-    ) ?? false;
-
-  let currentRunId = options.runId;
-  let runStarted = eventAlreadyExists("run/start", currentRunId);
-  let runEnded = eventAlreadyExists("run/end", currentRunId);
-  let inputRecorded = false;
-  const initialUsage =
-    store === null ? null : summarizeModelUsage(store.allEvents);
-  let usedTokens = initialUsage?.total_tokens ?? 0;
-  let usedCostUsd = initialUsage?.cost_total ?? 0;
-  let budgetExceeded =
-    (options.budget?.maxTokens !== undefined &&
-      usedTokens >= options.budget.maxTokens) ||
-    (options.budget?.maxCostUsd !== undefined &&
-      usedCostUsd >= options.budget.maxCostUsd);
-
-  const budgetExceededMessage = (): string => {
-    const limits: string[] = [];
-    if (options.budget?.maxTokens !== undefined) {
-      limits.push(`${usedTokens}/${options.budget.maxTokens} tokens`);
-    }
-    if (options.budget?.maxCostUsd !== undefined) {
-      limits.push(`$${usedCostUsd}/$${options.budget.maxCostUsd}`);
-    }
-    return `session budget exhausted (${limits.join(", ")}); start a new session to continue`;
-  };
-
-  const maybeExceedBudget = async (runId: string): Promise<void> => {
-    if (budgetExceeded) {
-      return;
-    }
-    const tokenLimit = options.budget?.maxTokens;
-    const costLimit = options.budget?.maxCostUsd;
-    if (
-      (tokenLimit === undefined || usedTokens < tokenLimit) &&
-      (costLimit === undefined || usedCostUsd < costLimit)
-    ) {
-      return;
-    }
-    budgetExceeded = true;
-    const tokenExceeded = tokenLimit !== undefined && usedTokens >= tokenLimit;
-    await appendEvent("budget/exceeded", {
-      run_id: runId,
-      limit_kind: tokenExceeded ? "tokens" : "cost",
-      limit: tokenExceeded ? tokenLimit! : costLimit!,
-      used: tokenExceeded
-        ? usedTokens
-        : Math.round(usedCostUsd * 1_000_000) / 1_000_000,
-      action: "abort_run",
-    });
-    const active = session;
-    if (active !== null) {
-      queueMicrotask(() => {
-        void active.abort().catch(() => undefined);
-      });
-    }
-  };
-
-  const syncSessionUsage = (): void => {
-    if (session === null) {
-      return;
-    }
-    const stats = session.getSessionStats();
-    if (store === null) {
-      usedTokens = Math.max(usedTokens, stats.tokens.total);
-      usedCostUsd = Math.max(usedCostUsd, stats.cost);
-      return;
-    }
-    const combined = summarizeSessionModelUsage(store.allEvents, {
-      ...stats.tokens,
-      cost: stats.cost,
-    });
-    usedTokens = combined.total_tokens;
-    usedCostUsd = combined.cost_total;
-  };
-
-  let lastAssistantStopReason: string | null = null;
-  let beforeStopAttempt = 0;
-  let beforeStopBlockedReason: string | null = null;
-  let lastMemoryDigestSha: string | null = null;
-  let lastRoutedModel: string | null = null;
-  let lastDirectModel: string | null = null;
-  let wallTimer: NodeJS.Timeout | undefined;
-  let wallBudgetExceeded = false;
-  const extensionFailures: ExtensionError[] = [];
-  const assertNoExtensionFailures = (): void => {
-    if (extensionFailures.length === 0) {
-      return;
-    }
-    const first = extensionFailures[0]!;
-    throw new HostIsolationError(
-      `product extension handler ${first.event} failed: ${first.error}`,
-    );
-  };
-
-  const beginRun = async (): Promise<void> => {
-    assertNoExtensionFailures();
-    if (runEnded) {
-      currentRunId = createUlid();
-      runStarted = false;
-      runEnded = false;
-      inputRecorded = false;
-      lastMemoryDigestSha = null;
-      wrapOptions.runId = currentRunId;
-    }
-    if (runStarted) {
-      return;
-    }
-    lastAssistantStopReason = null;
-    beforeStopAttempt = 0;
-    beforeStopBlockedReason = null;
-    await options.onRunStart?.(currentRunId);
-    await appendEvent("run/start", {
-      run_id: currentRunId,
-      session_id: options.sessionId,
-    });
-    runStarted = true;
-    wallBudgetExceeded = false;
-    if (wallTimer !== undefined) {
-      clearTimeout(wallTimer);
-      wallTimer = undefined;
-    }
-    const maxWallMs = options.budget?.maxWallMs;
-    if (maxWallMs !== undefined) {
-      const startedAt = performance.now();
-      wallTimer = setTimeout(() => {
-        if (runEnded || wallBudgetExceeded) {
-          return;
-        }
-        wallBudgetExceeded = true;
-        const used = Math.max(0, Math.round(performance.now() - startedAt));
-        void appendEvent("budget/exceeded", {
-          run_id: currentRunId,
-          limit_kind: "wall_ms",
-          limit: maxWallMs,
-          used,
-          action: "abort_run",
-        }).finally(() => {
-          void session?.abort().catch(() => undefined);
-        });
-      }, maxWallMs);
-      wallTimer.unref();
-    }
-  };
-
-  const endRun = async (
-    state: "settled" | "failed" | "aborted" | "cancelled" = "settled",
-    termination: string | null = null,
-  ): Promise<void> => {
-    if (!runStarted || runEnded) {
-      return;
-    }
-    if (wallTimer !== undefined) {
-      clearTimeout(wallTimer);
-      wallTimer = undefined;
-    }
-    await appendEvent("run/end", {
-      run_id: currentRunId,
-      state,
-      termination,
-      evidence_head: options.ledger.head,
-      actor: "local-user",
-    });
-    await options.onRunEnd?.(currentRunId);
-    runEnded = true;
-  };
-
-  const maybeSummarizeSession = createSessionSummarizer({
-    options,
-    store,
-    getSession: () => session,
-    getCurrentRunId: () => currentRunId,
-    getLastDirectModel: () => lastDirectModel,
-    getLastRoutedModel: () => lastRoutedModel,
-    appendEvent,
-    syncSessionUsage,
-    maybeExceedBudget,
-  });
 
   const context =
     options.context ??
@@ -373,163 +492,23 @@ export async function createPiHost(
   const warnings = context.warnings.map(
     (warning) => `${warning.code}:${warning.source}:${warning.message}`,
   );
-  const runtimeFacts = options.runtimeFacts;
-  const currentRuntimeEnvironment =
-    runtimeFacts === undefined
-      ? null
-      : (): string =>
-          renderRuntimeEnvironment(
-            typeof runtimeFacts.now === "function"
-              ? runtimeFacts.now()
-              : runtimeFacts.now,
-            runtimeFacts.timeZone,
-          );
-  const productHookState: ProductHookState = {
-    session: null,
-    assertRegistry: () => {},
-  };
-
-  const executionState = createToolExecutionState(currentRunId);
-  const wrapOptions: ToolWrapOptions = {
-    ...options,
-    cwd,
-    runId: currentRunId,
-    executionState,
-    ...(options.disableUserBash !== undefined
-      ? { disableUserBash: options.disableUserBash }
-      : {}),
-    ...(options.memory !== null && options.memory !== undefined
-      ? { memoryCap: options.memory.maxTokens }
-      : {}),
-    onApprovalAnswer: async (answer) => {
-      await appendEvent("approval/answer", answer);
-    },
-    onPluginToolCall: async (event) => {
-      await appendEvent("plugin/tool_call", event);
-    },
-    onMemorySearch: async (retrieval) => {
-      await appendEvent("memory/retrieve", {
-        ids: retrieval.ids,
-        hashes: retrieval.hashes,
-        cap: retrieval.cap,
-        truncated: retrieval.truncated,
-        digest_sha256: retrieval.digest_sha256,
-      });
-    },
-    onExecutionEvent: async (kind, data) => {
-      await appendEvent(kind, data);
-    },
-    onBudgetAbort: async () => {
-      await session?.abort().catch(() => undefined);
-    },
-  };
-
-  const saveHostAgentState = async (): Promise<AgentState | null> => {
-    if (session === null || store === null || writer === null) {
-      return null;
-    }
-    if (session.sessionFile !== undefined) {
-      throw new HostIsolationError(
-        "Pi session unexpectedly has a persisted session file",
-      );
-    }
-    const header = session.sessionManager.getHeader();
-    if (header === null) {
-      throw new HostIsolationError("Pi session header is missing");
-    }
-    return store.saveAgentState(header, session.sessionManager.getBranch(), {
-      entries: session.sessionManager.getEntries(),
-      leafId: session.sessionManager.getLeafId(),
+  const { productHookState, wrapOptions, productExtension } =
+    buildHostWrapAndExtension({
+      options,
+      cwd,
+      codepunkHome,
+      store,
+      lifecycle,
     });
-  };
-
-  const productExtension = createProductExtension({
-    options,
-    cwd,
-    codepunkHome,
-    store,
-    productHookState,
-    currentRuntimeEnvironment,
-    extensionFailures,
-    assertNoExtensionFailures,
-    getSession: () => session,
-    getWriter: () => writer,
-    getWrapOptions: () => wrapOptions,
-    getEventAppendTail: () => eventAppendTail,
-    getRetryEventTail: () => retryEventTail,
-    getRetryEventFailure: () => retryEventFailure,
-    appendEvent,
-    beginRun,
-    endRun,
-    saveHostAgentState,
-    maybeSummarizeSession,
-    syncSessionUsage,
-    maybeExceedBudget,
-    isBudgetExceeded: () => budgetExceeded,
-    budgetExceededMessage,
-    getCurrentRunId: () => currentRunId,
-    getInputRecorded: () => inputRecorded,
-    setInputRecorded: (value) => {
-      inputRecorded = value;
-    },
-    getLastMemoryDigestSha: () => lastMemoryDigestSha,
-    setLastMemoryDigestSha: (value) => {
-      lastMemoryDigestSha = value;
-    },
-    getLastAssistantStopReason: () => lastAssistantStopReason,
-    setLastAssistantStopReason: (value) => {
-      lastAssistantStopReason = value;
-    },
-    getBeforeStopAttempt: () => beforeStopAttempt,
-    setBeforeStopAttempt: (value) => {
-      beforeStopAttempt = value;
-    },
-    getBeforeStopBlockedReason: () => beforeStopBlockedReason,
-    setBeforeStopBlockedReason: (value) => {
-      beforeStopBlockedReason = value;
-    },
-    getLastDirectModel: () => lastDirectModel,
-    setLastDirectModel: (value) => {
-      lastDirectModel = value;
-    },
-    getLastRoutedModel: () => lastRoutedModel,
-  });
 
   try {
     if (store !== null) {
-      writer = await store.acquireWriter();
+      lifecycle.setWriter(await store.acquireWriter());
       await store.refreshFromDisk();
     }
-    let recoverBenignTail = false;
-    if (
-      store !== null &&
-      options.restore !== undefined &&
-      options.restore !== null
-    ) {
-      const coveredSeq = store.metadata.state_covers_seq;
-      const lastSeq = store.lastSeq;
-      if (coveredSeq > lastSeq) {
-        throw new HostIsolationError(
-          "benign tail recovery found a snapshot ahead of the session log",
-        );
-      }
-      if (coveredSeq < lastSeq) {
-        const recoveryEvents = store.allEvents.filter(
-          (event) => event.seq > coveredSeq,
-        );
-        if (
-          recoveryEvents.length === 0 ||
-          recoveryEvents.some((event) => !isBenignTailEventKind(event.kind))
-        ) {
-          throw new HostIsolationError(
-            "benign tail recovery cannot verify the session snapshot coverage",
-          );
-        }
-        recoverBenignTail = true;
-      }
-    }
+    const recoverBenignTail = checkBenignTailRecovery(store, options.restore);
     if (store !== null) {
-      await appendEvent("context/loaded", {
+      await lifecycle.appendEvent("context/loaded", {
         sources: context.sources,
         warnings,
         total_bytes: context.totalBytes,
@@ -553,7 +532,7 @@ export async function createPiHost(
         normalizeAbsolute(candidate),
       ),
     ];
-    services = await createAgentSessionServices({
+    const services = await createAgentSessionServices({
       cwd,
       agentDir: codepunkHome,
       settingsManager: SettingsManager.inMemory(options.settings ?? {}),
@@ -583,11 +562,11 @@ export async function createPiHost(
       await configureHostModelSelection({
         options,
         services,
-        appendEvent,
+        appendEvent: lifecycle.appendEvent,
         onObservation: (observation) => {
-          lastRoutedModel = observation.model;
+          lifecycle.setLastRoutedModel(observation.model);
           if (observation.reason === "direct") {
-            lastDirectModel = observation.model;
+            lifecycle.setLastDirectModel(observation.model);
           }
         },
       });
@@ -608,31 +587,7 @@ export async function createPiHost(
       throw new HostIsolationError("Pi session manager is persisted");
     }
 
-    const work =
-      store === null
-        ? null
-        : {
-            runId: () => currentRunId,
-            currentPlan: () => readWorkState(store.allEvents).plan,
-            currentTodos: () => readWorkState(store.allEvents).todos,
-            persistPlan: async (event: {
-              run_id: string;
-              steps: PlanStep[];
-              explanation: string | null;
-              updated_at: string;
-              sha256: string;
-            }) => {
-              await appendEvent("plan/update", event);
-            },
-            persistTodos: async (event: {
-              run_id: string;
-              items: TodoItem[];
-              updated_at: string;
-              sha256: string;
-            }) => {
-              await appendEvent("todo/update", event);
-            },
-          };
+    const work = createHostWorkCallbacks(store, lifecycle);
     const baseDefinitions = createCodepunkToolDefinitions(
       cwd,
       resolveSandbox(options.sandbox),
@@ -665,7 +620,11 @@ export async function createPiHost(
     const buildExtraDefinitions = (
       rawExtra: readonly ToolDefinition<any, any, any>[],
     ): ToolDefinition<any, any, any>[] =>
-      buildExtraToolDefinitions(rawExtra, options.lazyMcp, () => session);
+      buildExtraToolDefinitions(
+        rawExtra,
+        options.lazyMcp,
+        lifecycle.getSession,
+      );
     const definitions = [
       ...baseDefinitions,
       ...buildExtraDefinitions(options.extraTools ?? []),
@@ -684,15 +643,10 @@ export async function createPiHost(
         ? { thinkingLevel: options.thinkingLevel }
         : {}),
     });
-    session = created.session;
-    unsubscribeRetryEvents = session.subscribe(queueRetryEvent);
-    syncSessionUsage();
-    budgetExceeded =
-      budgetExceeded ||
-      (options.budget?.maxTokens !== undefined &&
-        usedTokens >= options.budget.maxTokens) ||
-      (options.budget?.maxCostUsd !== undefined &&
-        usedCostUsd >= options.budget.maxCostUsd);
+    const session = created.session;
+    lifecycle.setSession(session);
+    unsubscribeRetryEvents = session.subscribe(lifecycle.queueRetryEvent);
+    lifecycle.syncInitialBudget();
     if (selectableFallbackModels.length > 0) {
       session.setScopedModels(
         selectableFallbackModels.map((model) => ({ model })),
@@ -700,45 +654,18 @@ export async function createPiHost(
     }
     productHookState.session = session;
     const validate = () => {
-      assertNoExtensionFailures();
-      if (session === null) {
-        throw new HostIsolationError("Pi session is not ready");
-      }
-      assertHostResources(services!, allowedExtensionPaths);
+      lifecycle.assertNoExtensionFailures();
+      assertHostResources(services, allowedExtensionPaths);
       return assertWrappedToolRegistry(session, wrapped);
     };
     productHookState.assertRegistry = () => {
       validate();
     };
-    const transformContext = session.agent.transformContext;
-    session.agent.transformContext = async (messages, signal) => {
-      validate();
-      const transformed = transformContext
-        ? await transformContext(messages, signal)
-        : messages;
-      if (options.truncation === null) {
-        return transformed;
-      }
-      const contextWindow = session?.model?.contextWindow;
-      if (
-        contextWindow === undefined ||
-        !Number.isSafeInteger(contextWindow) ||
-        contextWindow <= 0
-      ) {
-        return transformed;
-      }
-      const threshold = Math.min(
-        1,
-        Math.max(0, options.truncationThreshold ?? 0.8),
-      );
-      return truncateContextAtTurnBoundary(transformed, {
-        maxTokens: Math.floor(contextWindow * threshold),
-      }).messages;
-    };
+    installHostContextTransform(session, options, validate);
     await session.bindExtensions({
       mode: options.bindMode ?? "print",
       onError: (error) => {
-        extensionFailures.push(error);
+        lifecycle.extensionFailures.push(error);
       },
     });
     validate();
@@ -746,8 +673,8 @@ export async function createPiHost(
       store !== null &&
       (recoverBenignTail || restored?.migratedHeaderId === true)
     ) {
-      await eventAppendTail;
-      await saveHostAgentState();
+      await lifecycle.getEventAppendTail();
+      await lifecycle.saveHostAgentState();
       if (
         recoverBenignTail &&
         store.metadata.state_covers_seq !== store.metadata.log_seq
@@ -758,153 +685,38 @@ export async function createPiHost(
       }
     }
 
-    const wrappedToolNames = wrapped.map((definition) => definition.name);
-    const replaceExtraTools = async (
-      tools: readonly ToolDefinition<any, any, any>[],
-    ): Promise<void> => {
-      if (session === null) {
-        throw new HostIsolationError("Pi session is not ready");
-      }
-      const preparedExtra = buildExtraDefinitions(tools);
-      const wrappedExtra = await wrapToolDefinitions(
-        preparedExtra,
-        wrapOptions,
-      );
-      wrapped.splice(
-        baseDefinitions.length,
-        wrapped.length - baseDefinitions.length,
-        ...wrappedExtra,
-      );
-      wrappedToolNames.splice(
-        0,
-        wrappedToolNames.length,
-        ...wrapped.map((definition) => definition.name),
-      );
-    };
-    const replaceExtraInstruction = (text: string): void => {
-      if (appendSystemPrompt.length > extraInstructionIndex) {
-        if (text.length === 0) {
-          appendSystemPrompt.splice(extraInstructionIndex);
-        } else {
-          appendSystemPrompt[extraInstructionIndex] = text;
-        }
-        return;
-      }
-      if (text.length > 0) {
-        appendSystemPrompt.push(text);
-      }
-    };
-    const replaceExtensionPaths = (paths: readonly string[]): void => {
-      const normalized = paths.map((candidate) => normalizeAbsolute(candidate));
-      const loaderPaths = additionalExtensionPaths(services?.resourceLoader);
-      allowedExtensionPaths.splice(
-        0,
-        allowedExtensionPaths.length,
-        ...normalized,
-      );
-      loaderPaths.splice(0, loaderPaths.length, ...normalized);
-    };
-
-    return {
+    return createPiHostHandle({
+      options,
+      cwd,
+      codepunkHome,
       session,
       services,
       sessionManager,
-      wrappedToolNames,
-      primaryModel:
-        sessionModel !== undefined && !isFallbackModel(sessionModel)
-          ? sessionModel
-          : options.model,
+      sessionModel,
       fallbackModels,
-      get currentRunId(): string {
-        return currentRunId;
+      baseDefinitions,
+      wrapped,
+      wrapOptions,
+      buildExtraDefinitions,
+      appendSystemPrompt,
+      extraInstructionIndex,
+      allowedExtensionPaths,
+      validate,
+      lifecycle,
+      getUnsubscribeRetryEvents: () => unsubscribeRetryEvents,
+      clearUnsubscribeRetryEvents: () => {
+        unsubscribeRetryEvents = null;
       },
-      async setModel(modelRef: string): Promise<void> {
-        if (session === null) {
-          throw new Error("agent session is not running");
-        }
-        const separator = modelRef.indexOf("/");
-        if (separator <= 0 || separator === modelRef.length - 1) {
-          throw new Error(
-            `model reference must be provider/modelId: ${modelRef}`,
-          );
-        }
-        const providerId = modelRef.slice(0, separator);
-        const modelId = modelRef.slice(separator + 1);
-        const model = session.modelRuntime.getModel(providerId, modelId);
-        if (model === undefined) {
-          throw new Error(`model is not available: ${modelRef}`);
-        }
-        await session.setModel(model);
-      },
-      replaceExtraTools,
-      replaceExtraInstruction,
-      replaceExtensionPaths,
-      validateToolRegistry: validate,
-      beginRun,
-      endRun,
-      saveAgentState: saveHostAgentState,
-      async recordEvent(kind, data): Promise<void> {
-        await appendEvent(kind, data);
-      },
-      async executeProductToolAsPlugin(input) {
-        return executePluginProductTool({
-          session,
-          baseDefinitions,
-          wrapOptions,
-          currentRunId,
-          cwd,
-          call: input,
-        });
-      },
-      async dispose(): Promise<void> {
-        if (disposed) {
-          return;
-        }
-        disposed = true;
-        let failure: unknown;
-        try {
-          if (session !== null) {
-            await session.abort().catch(() => undefined);
-            await session.waitForIdle().catch(() => undefined);
-            await retryEventTail;
-            unsubscribeRetryEvents?.();
-            unsubscribeRetryEvents = null;
-            if (retryEventFailure !== null) {
-              failure ??= retryEventFailure;
-            }
-            await endRun("cancelled", "host_dispose").catch((error) => {
-              failure ??= error;
-            });
-            await saveHostAgentState().catch((error) => {
-              failure ??= error;
-            });
-            session.dispose();
-          }
-        } catch (error) {
-          failure = error;
-        } finally {
-          unsubscribeRetryEvents?.();
-          unsubscribeRetryEvents = null;
-          try {
-            await assertNoPiSessionFiles(codepunkHome);
-            await writer?.release();
-          } finally {
-            restoreEnvironment();
-            if (options.closeSandbox !== false) {
-              await resolveSandbox(options.sandbox)?.close?.();
-            }
-          }
-        }
-        if (failure !== undefined) {
-          throw failure;
-        }
-      },
-    };
+      restoreEnvironment,
+    });
   } catch (error) {
     unsubscribeRetryEvents?.();
     unsubscribeRetryEvents = null;
-    session?.dispose();
-    await writer?.release().catch(() => {});
+    lifecycle.getSession()?.dispose();
+    await lifecycle
+      .getWriter()
+      ?.release()
+      .catch(() => {});
     restoreEnvironment();
     if (options.closeSandbox !== false) {
       await resolveSandbox(options.sandbox)
