@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,8 @@ import * as esbuild from "esbuild";
 
 const CLI_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(CLI_DIR, "..", "..");
+const CORE_SRC_DIR = path.join(REPO_ROOT, "packages", "core", "src");
+const CLI_SRC_DIR = path.join(CLI_DIR, "src");
 const require = createRequire(import.meta.url);
 
 // Pi transitive packages that must remain external alongside direct runtime
@@ -36,13 +38,28 @@ function resolveGitCommit() {
   }
 }
 
-function resolveSrtVersion() {
-  const pkgPath = require.resolve("@anthropic-ai/sandbox-runtime/package.json");
+function resolveDependencyVersion(packageName) {
+  const segments = packageName.split("/");
+  for (const base of [CLI_DIR, REPO_ROOT]) {
+    const candidate = path.join(
+      base,
+      "node_modules",
+      ...segments,
+      "package.json",
+    );
+    try {
+      const pkg = readJson(candidate);
+      if (typeof pkg.version === "string" && pkg.version.length > 0) {
+        return pkg.version;
+      }
+    } catch {
+      // Try next candidate.
+    }
+  }
+  const pkgPath = require.resolve(`${packageName}/package.json`);
   const pkg = readJson(pkgPath);
   if (typeof pkg.version !== "string" || pkg.version.length === 0) {
-    throw new Error(
-      "unable to determine @anthropic-ai/sandbox-runtime version",
-    );
+    throw new Error(`unable to determine ${packageName} version`);
   }
   return pkg.version;
 }
@@ -62,20 +79,147 @@ function deriveExternals(cliPkg) {
   return externals;
 }
 
+function parseCoreExportMap() {
+  const indexSource = readFileSync(path.join(CORE_SRC_DIR, "index.ts"), "utf8");
+  const exportMap = new Map();
+  const reExportPattern =
+    /export\s+(type\s+)?\{([^}]+)\}\s+from\s+["'](\.[^"']+)["'];/gu;
+  for (const match of indexSource.matchAll(reExportPattern)) {
+    const isBlockType = match[1] !== undefined;
+    const specifiers = match[2];
+    const modulePath = path.resolve(CORE_SRC_DIR, match[3]);
+    if (isBlockType) {
+      continue;
+    }
+    for (const raw of specifiers.split(",")) {
+      const cleaned = raw.trim();
+      if (cleaned.length === 0 || cleaned.startsWith("type ")) {
+        continue;
+      }
+      const asMatch = /^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/u.exec(
+        cleaned,
+      );
+      const original = asMatch ? asMatch[1] : cleaned;
+      const exported = asMatch ? asMatch[2] : cleaned;
+      exportMap.set(exported, { modulePath, original });
+    }
+  }
+  return exportMap;
+}
+
+/**
+ * Expands `import { ... } from "codepunk-core"` in CLI sources directly to the
+ * defining `packages/core/src/*` submodules during bundling so esbuild's ESM
+ * splitter isolates lightweight commands (e.g. `config`, `sessions`, `trust`)
+ * from heavy runtime dependencies like `@earendil-works/pi-coding-agent` and
+ * `@anthropic-ai/sandbox-runtime`. Source code still imports only from the
+ * public `codepunk-core` root export.
+ */
+function expandCoreBarrelPlugin() {
+  const exportMap = parseCoreExportMap();
+  const importPattern =
+    /^([ \t]*)import\s+\{([^}]+)\}\s+from\s+["']codepunk-core["'];/gmu;
+  return {
+    name: "expand-core-barrel",
+    setup(build) {
+      build.onLoad({ filter: /\.ts$/ }, (args) => {
+        if (!args.path.startsWith(CLI_SRC_DIR + path.sep)) {
+          return null;
+        }
+        const contents = readFileSync(args.path, "utf8");
+        if (!contents.includes('"codepunk-core"')) {
+          return null;
+        }
+        let changed = false;
+        const rewritten = contents.replace(
+          importPattern,
+          (fullMatch, indent, specifiers) => {
+            const grouped = new Map();
+            const unmapped = [];
+            for (const raw of specifiers.split(",")) {
+              const cleaned = raw.trim();
+              if (cleaned.length === 0 || cleaned.startsWith("type ")) {
+                continue;
+              }
+              const asMatch =
+                /^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/u.exec(cleaned);
+              const imported = asMatch ? asMatch[1] : cleaned;
+              const local = asMatch ? asMatch[2] : cleaned;
+              const target = exportMap.get(imported);
+              if (target === undefined) {
+                unmapped.push(cleaned);
+                continue;
+              }
+              if (!grouped.has(target.modulePath)) {
+                grouped.set(target.modulePath, []);
+              }
+              grouped
+                .get(target.modulePath)
+                .push(
+                  target.original === local
+                    ? local
+                    : `${target.original} as ${local}`,
+                );
+            }
+            if (unmapped.length > 0) {
+              return fullMatch;
+            }
+            changed = true;
+            const lines = [];
+            for (const [modulePath, items] of grouped) {
+              lines.push(
+                `${indent}import { ${items.join(", ")} } from ${JSON.stringify(modulePath)};`,
+              );
+            }
+            return lines.join("\n");
+          },
+        );
+        if (!changed) {
+          return null;
+        }
+        return { contents: rewritten, loader: "ts" };
+      });
+    },
+  };
+}
+
+function cleanStaleBundleOutputs(directory) {
+  let entries;
+  try {
+    entries = readdirSync(directory, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const fullPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "chunks") {
+        rmSync(fullPath, { recursive: true, force: true });
+      } else {
+        cleanStaleBundleOutputs(fullPath);
+      }
+      continue;
+    }
+    if (entry.name.endsWith(".js") || entry.name.endsWith(".map")) {
+      rmSync(fullPath, { force: true });
+    }
+  }
+}
+
 async function main() {
   const cliPkg = readJson(path.join(CLI_DIR, "package.json"));
-  const srtVersion = resolveSrtVersion();
+  const srtVersion = resolveDependencyVersion("@anthropic-ai/sandbox-runtime");
+  const piVersion = resolveDependencyVersion("@earendil-works/pi-coding-agent");
   const buildCommit = resolveGitCommit();
+  const sourcemap = process.env["CODEPUNK_SOURCEMAP"] === "1";
   const define = {
     __CODEPUNK_VERSION__: JSON.stringify(cliPkg.version),
     __SRT_VERSION__: JSON.stringify(srtVersion),
+    __PI_VERSION__: JSON.stringify(piVersion),
     __BUILD_COMMIT__: JSON.stringify(buildCommit),
   };
 
-  rmSync(path.join(CLI_DIR, "dist", "chunks"), {
-    recursive: true,
-    force: true,
-  });
+  cleanStaleBundleOutputs(path.join(CLI_DIR, "dist"));
 
   await esbuild.build({
     entryPoints: [path.join(CLI_DIR, "src", "index.ts")],
@@ -84,7 +228,7 @@ async function main() {
     platform: "node",
     format: "esm",
     target: "node22",
-    sourcemap: true,
+    sourcemap,
     allowOverwrite: true,
     outdir: path.join(CLI_DIR, "dist"),
     chunkNames: "chunks/[name]-[hash]",
@@ -92,6 +236,7 @@ async function main() {
       js: "import { createRequire as __nodeCreateRequire } from 'node:module'; const require = __nodeCreateRequire(import.meta.url);",
     },
     external: deriveExternals(cliPkg),
+    plugins: [expandCoreBarrelPlugin()],
     define,
   });
 
@@ -103,7 +248,7 @@ async function main() {
     platform: "node",
     format: "esm",
     target: "node22",
-    sourcemap: true,
+    sourcemap,
     outfile: path.join(CLI_DIR, "dist", "host-child.js"),
     define,
   });

@@ -5,6 +5,9 @@
     "skipLibCheck": true,
     "rootDir": "src",
     "outDir": "dist",
+    "emitDeclarationOnly": true,
+    "declarationMap": false,
+    "sourceMap": false,
     "tsBuildInfoFile": ".tsbuildinfo"
   },
   "references": [{ "path": "../protocol" }, { "path": "../core" }],

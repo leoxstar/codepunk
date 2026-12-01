@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { type SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { CodepunkConfigSchema, validateSchema } from "codepunk-protocol";
 import {
   assertProjectConfigFileSafe,

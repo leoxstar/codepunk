@@ -90,7 +90,7 @@ async function main(argv: string[]): Promise<number> {
   const options = parseCli(argv);
   const command = options.positionals[0];
   if (options.guardedHostLaunch) {
-    const { verifyGuardedHostLaunch } = await import("codepunk-core");
+    const { verifyGuardedHostLaunch } = await import("./guarded-launch.ts");
     verifyGuardedHostLaunch();
   }
   if (options.version) {

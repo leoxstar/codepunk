@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   SCHEMA_VERSIONS,
@@ -6,17 +6,18 @@ import {
   WORKSPACE_TRUST_RESOURCE_KINDS,
   type WorkspaceTrustResourceKindValue,
 } from "codepunk-protocol";
-import {
-  ProjectTrustStore,
-  type ProjectTrustStoreEntry,
-} from "@earendil-works/pi-coding-agent";
+import type { ProjectTrustStoreEntry } from "@earendil-works/pi-coding-agent";
 import { normalizeAbsolute, resolveRealPath } from "../../platform/path.ts";
 import {
   CLAIM_LOCK_STALE_MS,
   CLAIM_LOCK_TIMEOUT_MS,
   withClaimFileLock,
 } from "../../platform/file-lock.ts";
-import { readJsonFile, writeJsonAtomic } from "../../platform/fs.ts";
+import {
+  atomicWriteFile,
+  readJsonFile,
+  writeJsonAtomic,
+} from "../../platform/fs.ts";
 import {
   findTrustRequiringProjectResources,
   formatWorkspaceTrustResourcePreview,
@@ -161,11 +162,71 @@ export interface SavedWorkspaceTrust {
   inherited: boolean;
 }
 
+function readLegacyTrustMap(filePath: string): Record<string, boolean | null> {
+  if (!existsSync(filePath)) {
+    return {};
+  }
+  let parsed: unknown;
+  try {
+    const raw = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to read trust store ${filePath}: ${message}`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`Invalid trust store ${filePath}: expected an object`);
+  }
+  const data: Record<string, boolean | null> = {};
+  for (const [key, value] of Object.entries(
+    parsed as Record<string, unknown>,
+  )) {
+    if (value !== true && value !== false && value !== null) {
+      throw new Error(
+        `Invalid trust store ${filePath}: value for ${JSON.stringify(key)} must be true, false, or null`,
+      );
+    }
+    data[key] = value;
+  }
+  return data;
+}
+
+function legacyPathKeysMatch(left: string, right: string): boolean {
+  const a = normalizeAbsolute(resolveRealPath(left));
+  const b = normalizeAbsolute(resolveRealPath(right));
+  return process.platform === "win32"
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
+}
+
+function findNearestLegacyTrustEntry(
+  data: Record<string, boolean | null>,
+  root: string,
+): ProjectTrustStoreEntry | null {
+  let current = normalizeAbsolute(resolveRealPath(root));
+  for (;;) {
+    for (const [key, value] of Object.entries(data)) {
+      if (
+        (value === true || value === false) &&
+        legacyPathKeysMatch(key, current)
+      ) {
+        return { path: key, decision: value };
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return null;
+    }
+    current = parent;
+  }
+}
+
 export function inspectSavedWorkspaceTrust(
   home: string,
   root: string,
 ): SavedWorkspaceTrust | null {
-  const entry = new ProjectTrustStore(normalizeAbsolute(home)).getEntry(root);
+  const data = readLegacyTrustMap(workspaceTrustStorePath(home));
+  const entry = findNearestLegacyTrustEntry(data, root);
   if (entry === null) {
     return null;
   }
@@ -425,19 +486,20 @@ async function saveWorkspaceTrustUnlocked(
   cwd: string,
   decision: boolean,
 ): Promise<string> {
-  const store = new ProjectTrustStore(normalizeAbsolute(home));
-  store.set(normalizeAbsolute(resolveRealPath(cwd)), decision);
   const filePath = workspaceTrustStorePath(home);
-  try {
-    await fs.access(filePath);
-  } catch {
-    throw new Error(
-      `Pi trust store did not write ${filePath}; the installed host may use a different trust path`,
-    );
+  const data = readLegacyTrustMap(filePath);
+  const key = normalizeAbsolute(resolveRealPath(cwd));
+  for (const existingKey of Object.keys(data)) {
+    if (legacyPathKeysMatch(existingKey, key)) {
+      delete data[existingKey];
+    }
   }
-  if (process.platform !== "win32") {
-    await fs.chmod(filePath, 0o600);
+  data[key] = decision;
+  const sorted: Record<string, boolean | null> = {};
+  for (const entryKey of Object.keys(data).sort()) {
+    sorted[entryKey] = data[entryKey]!;
   }
+  await atomicWriteFile(filePath, `${JSON.stringify(sorted, null, 2)}\n`);
   return filePath;
 }
 

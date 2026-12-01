@@ -1,10 +1,7 @@
+import { ConfigError, isThinkingLevel } from "codepunk-protocol";
 import {
-  ConfigError,
   PERMISSION_PROFILES,
-  isThinkingLevel,
-  openModelRuntime,
   type projectPaths,
-  resolveModelSelection,
   type ConfigOverrides,
 } from "codepunk-core";
 import type { CliOptions } from "./options.ts";
@@ -86,21 +83,14 @@ export async function preparedConfigOverrides(
   if (options.model === undefined || options.provider !== undefined) {
     return overrides;
   }
-  const runtime = await openModelRuntime(paths);
-  const resolution = resolveModelSelection(runtime, options.model);
-  if (resolution.status !== "resolved" || !resolution.exact) {
-    throw new Error(
-      resolution.status === "resolved"
-        ? `--model ${options.model} is not an exact catalog entry`
-        : resolution.error,
-    );
-  }
+  const { resolveExactModelOverride } = await import("./model-override.ts");
+  const resolved = await resolveExactModelOverride(paths, options.model);
   return {
     ...overrides,
-    provider: resolution.model.provider,
-    model: resolution.model.id,
-    ...(resolution.thinkingLevel !== undefined && options.thinking === undefined
-      ? { thinking: resolution.thinkingLevel }
+    provider: resolved.provider,
+    model: resolved.model,
+    ...(resolved.thinking !== undefined && options.thinking === undefined
+      ? { thinking: checkedThinkingLevel(resolved.thinking) }
       : {}),
   };
 }

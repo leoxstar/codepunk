@@ -1,4 +1,4 @@
-import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { CODEPUNK_VERSION } from "../../build-meta.ts";
 import {
   canonicalNetworkHost,

@@ -9,6 +9,7 @@
     "url": "git+https://github.com/leoxstar/codepunk.git"
   },
   "type": "module",
+  "sideEffects": false,
   "engines": {
     "node": ">=22.19.0"
   },

@@ -21,7 +21,15 @@ export const THINKING_LEVELS = [
   "xhigh",
   "max",
 ] as const;
+
 export type ThinkingLevelValue = (typeof THINKING_LEVELS)[number];
+
+export function isThinkingLevel(value: unknown): value is ThinkingLevelValue {
+  return (
+    typeof value === "string" &&
+    (THINKING_LEVELS as readonly string[]).includes(value)
+  );
+}
 
 export const CORE_TOOL_NAMES = [
   "read",

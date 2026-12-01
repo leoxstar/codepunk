@@ -3,9 +3,9 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import {
-  CURRENT_SESSION_VERSION as PI_SESSION_VERSION,
-  VERSION as PI_PACKAGE_VERSION,
-} from "@earendil-works/pi-coding-agent";
+  BUILD_PI_SESSION_VERSION as PI_SESSION_VERSION,
+  BUILD_PI_VERSION as PI_PACKAGE_VERSION,
+} from "../../build-meta.ts";
 import {
   AgentStateSchema,
   AGENT_STATE_SCHEMA_VERSION,

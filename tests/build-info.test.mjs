@@ -3,13 +3,11 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { ensureBuilt, withTempDirectory } from "./support/helpers.mjs";
+import { importSource } from "./support/core.mjs";
+import { withTempDirectory } from "./support/helpers.mjs";
 
 async function loadBuildInfoModule() {
-  const entry = await ensureBuilt();
-  return import(
-    pathToFileURL(path.join(path.dirname(entry), "build-info.js")).href
-  );
+  return importSource("packages/cli/src/build-info.ts");
 }
 
 async function writeFixturePackage(root, name) {

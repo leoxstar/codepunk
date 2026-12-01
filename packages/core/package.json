@@ -9,6 +9,12 @@
     "url": "git+https://github.com/leoxstar/codepunk.git"
   },
   "type": "module",
+  "sideEffects": [
+    "./dist/plugin-host.js",
+    "./dist/runtime/plugin/host-child.js",
+    "./src/plugin-host.ts",
+    "./src/runtime/plugin/host-child.ts"
+  ],
   "engines": {
     "node": ">=22.19.0"
   },

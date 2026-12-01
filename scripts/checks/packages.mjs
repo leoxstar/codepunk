@@ -1116,6 +1116,13 @@ export async function checkPackagePackaging(
         `tarball contains unreviewed path ${packedPath}`,
       );
     }
+    if (packedPath.endsWith(".map")) {
+      add(
+        "pkg.pack",
+        spec.dir,
+        `tarball must not include source map ${packedPath}`,
+      );
+    }
   }
   for (const requiredPath of requiredPaths) {
     if (!packedPaths.includes(requiredPath)) {

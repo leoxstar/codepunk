@@ -5,6 +5,7 @@ import { UNPUBLISHED_VERSION } from "codepunk-protocol";
 
 declare const __CODEPUNK_VERSION__: string | undefined;
 declare const __SRT_VERSION__: string | undefined;
+declare const __PI_VERSION__: string | undefined;
 declare const __BUILD_COMMIT__: string | undefined;
 
 function readJsonVersion(filePath: string): string | null {
@@ -34,14 +35,13 @@ function readPackageVersionFallback(): string {
   return UNPUBLISHED_VERSION;
 }
 
-function readSrtVersionFallback(): string {
+function readDependencyVersionFallback(segments: readonly string[]): string {
   let cursor = path.dirname(fileURLToPath(import.meta.url));
   for (let depth = 0; depth < 8; depth += 1) {
     const candidate = path.join(
       cursor,
       "node_modules",
-      "@anthropic-ai",
-      "sandbox-runtime",
+      ...segments,
       "package.json",
     );
     const version = readJsonVersion(candidate);
@@ -65,7 +65,14 @@ export const CODEPUNK_VERSION: string =
 export const BUILD_SRT_VERSION: string =
   typeof __SRT_VERSION__ === "string" && __SRT_VERSION__.length > 0
     ? __SRT_VERSION__
-    : readSrtVersionFallback();
+    : readDependencyVersionFallback(["@anthropic-ai", "sandbox-runtime"]);
+
+export const BUILD_PI_VERSION: string =
+  typeof __PI_VERSION__ === "string" && __PI_VERSION__.length > 0
+    ? __PI_VERSION__
+    : readDependencyVersionFallback(["@earendil-works", "pi-coding-agent"]);
+
+export const BUILD_PI_SESSION_VERSION = 3;
 
 export const BUILD_COMMIT: string =
   typeof __BUILD_COMMIT__ === "string" && __BUILD_COMMIT__.length > 0

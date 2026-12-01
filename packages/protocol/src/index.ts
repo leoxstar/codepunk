@@ -14,6 +14,7 @@ export {
   THINKING_LEVELS,
   WORKSPACE_TRUST_RESOURCE_KINDS,
   isPermissionProfile,
+  isThinkingLevel,
   type ApprovalModeValue,
   type FilesystemModeValue,
   type PermissionProfileValue,
