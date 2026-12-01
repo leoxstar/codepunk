@@ -77,9 +77,72 @@ async function realDirectory(candidate: string): Promise<string | null> {
   }
 }
 
+async function findGitTopLevelFast(
+  realCwd: string,
+): Promise<string | null | "fallback"> {
+  if (
+    process.env["GIT_DIR"] !== undefined ||
+    process.env["GIT_WORK_TREE"] !== undefined ||
+    process.env["GIT_CEILING_DIRECTORIES"] !== undefined
+  ) {
+    return "fallback";
+  }
+  const segments = realCwd.split(path.sep);
+  if (segments.includes(".git")) {
+    return "fallback";
+  }
+  let cursor = realCwd;
+  for (;;) {
+    const gitEntry = path.join(cursor, ".git");
+    try {
+      const stat = await fs.lstat(gitEntry);
+      if (stat.isDirectory()) {
+        try {
+          const headStat = await fs.lstat(path.join(gitEntry, "HEAD"));
+          if (headStat.isFile()) {
+            return cursor;
+          }
+        } catch {
+          // Incomplete .git dir; let git decide.
+        }
+        return "fallback";
+      }
+      // Worktree / submodule .git file or symlink: defer to git rev-parse.
+      return "fallback";
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        return "fallback";
+      }
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      return null;
+    }
+    cursor = parent;
+  }
+}
+
 export async function findDeliveryRoot(cwd: string): Promise<ProjectContext> {
   const normalizedCwd = normalizeAbsolute(cwd);
   const realCwd = (await realDirectory(normalizedCwd)) ?? normalizedCwd;
+  const fastTopLevel = await findGitTopLevelFast(realCwd);
+  if (fastTopLevel !== "fallback") {
+    if (fastTopLevel !== null) {
+      return {
+        cwd: realCwd,
+        deliveryRoot: fastTopLevel,
+        projectId: projectIdFor(fastTopLevel),
+        isGitRepository: true,
+      };
+    }
+    return {
+      cwd: realCwd,
+      deliveryRoot: realCwd,
+      projectId: projectIdFor(realCwd),
+      isGitRepository: false,
+    };
+  }
   // Use the current checkout's top-level directory, not the common Git
   // directory. In a linked worktree the common directory points at the main
   // checkout, which would make the worktree itself look "outside" the

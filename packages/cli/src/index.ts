@@ -12,8 +12,6 @@ try {
 import { ConfigError } from "codepunk-protocol";
 import type { CliOptions } from "./args/options.ts";
 import { parseCli } from "./args/parse.ts";
-import { subcommandUsage, usage } from "./args/usage.ts";
-import { formatBuildIdentity, inspectCliBuild } from "./build-info.ts";
 import { installCrashGuards } from "./crash-guard.ts";
 
 const commandRunners: Record<string, (options: CliOptions) => Promise<number>> =
@@ -94,12 +92,15 @@ async function main(argv: string[]): Promise<number> {
     verifyGuardedHostLaunch();
   }
   if (options.version) {
+    const { formatBuildIdentity, inspectCliBuild } =
+      await import("./build-info.ts");
     process.stdout.write(
       `${formatBuildIdentity(await inspectCliBuild(import.meta.url))}\n`,
     );
     return 0;
   }
   if (options.help) {
+    const { subcommandUsage, usage } = await import("./args/usage.ts");
     const scoped = subcommandUsage(command);
     if (scoped !== undefined) {
       process.stdout.write(scoped);

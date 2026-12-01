@@ -94,17 +94,17 @@ function isTypeScriptSource(file: string): boolean {
 }
 
 async function listSourceFiles(directory: string): Promise<string[]> {
-  const files: string[] = [];
   const entries = await fs.readdir(directory, { withFileTypes: true });
-  for (const entry of entries) {
-    const absolute = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await listSourceFiles(absolute)));
-    } else if (entry.isFile() && isTypeScriptSource(entry.name)) {
-      files.push(absolute);
-    }
-  }
-  return files;
+  const nested = await Promise.all(
+    entries.map(async (entry) => {
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        return listSourceFiles(absolute);
+      }
+      return entry.isFile() && isTypeScriptSource(entry.name) ? [absolute] : [];
+    }),
+  );
+  return nested.flat();
 }
 
 function outputPathForSource(sourcePath: string): string {
@@ -116,41 +116,79 @@ function outputPathForSource(sourcePath: string): string {
 async function comparePackageBuild(
   repositoryRoot: string,
 ): Promise<SourceBuildComparison | null> {
+  const packageResults = await Promise.all(
+    BUILD_PACKAGES.map(async (packageName) => {
+      const packageRoot = path.join(repositoryRoot, "packages", packageName);
+      const sourceRoot = path.join(packageRoot, "src");
+      const distRoot = path.join(packageRoot, "dist");
+      let files: string[];
+      try {
+        files = await listSourceFiles(sourceRoot);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          return null;
+        }
+        throw error;
+      }
+      if (packageName === "cli") {
+        // The CLI package is esbuild-bundled into dist/index.js + dist/chunks/*
+        // rather than emitting per-source .js files, so compare every CLI source
+        // against the bundle entry point.
+        const [bundleStat, sourceStats] = await Promise.all([
+          fs.stat(path.join(distRoot, "index.js")).catch((error: unknown) => {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+              return null;
+            }
+            throw error;
+          }),
+          Promise.all(files.map((sourceFile) => fs.stat(sourceFile))),
+        ]);
+        const distMtime = bundleStat?.mtimeMs ?? null;
+        return sourceStats.map((sourceStat) => ({
+          sourceMtime: sourceStat.mtimeMs,
+          distMtime,
+        }));
+      }
+      const stats = await Promise.all(
+        files.map(async (sourceFile) => {
+          const relative = path.relative(sourceRoot, sourceFile);
+          const distFile = outputPathForSource(path.join(distRoot, relative));
+          const [sourceStat, distStat] = await Promise.all([
+            fs.stat(sourceFile),
+            fs.stat(distFile).catch((error: unknown) => {
+              if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+                return null;
+              }
+              throw error;
+            }),
+          ]);
+          return {
+            sourceMtime: sourceStat.mtimeMs,
+            distMtime: distStat?.mtimeMs ?? null,
+          };
+        }),
+      );
+      return stats;
+    }),
+  );
+
   let hasSources = false;
   let stale = false;
   let sourceNewest: number | null = null;
   let distNewest: number | null = null;
-  for (const packageName of BUILD_PACKAGES) {
-    const packageRoot = path.join(repositoryRoot, "packages", packageName);
-    const sourceRoot = path.join(packageRoot, "src");
-    const distRoot = path.join(packageRoot, "dist");
-    let files: string[];
-    try {
-      files = await listSourceFiles(sourceRoot);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        continue;
-      }
-      throw error;
+  for (const stats of packageResults) {
+    if (stats === null) {
+      continue;
     }
     hasSources = true;
-    for (const sourceFile of files) {
-      const sourceStat = await fs.stat(sourceFile);
-      sourceNewest = Math.max(sourceNewest ?? 0, sourceStat.mtimeMs);
-      const relative = path.relative(sourceRoot, sourceFile);
-      const distFile = outputPathForSource(path.join(distRoot, relative));
-      let distStat;
-      try {
-        distStat = await fs.stat(distFile);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-          stale = true;
-          continue;
-        }
-        throw error;
+    for (const { sourceMtime, distMtime } of stats) {
+      sourceNewest = Math.max(sourceNewest ?? 0, sourceMtime);
+      if (distMtime === null) {
+        stale = true;
+        continue;
       }
-      distNewest = Math.max(distNewest ?? 0, distStat.mtimeMs);
-      if (sourceStat.mtimeMs > distStat.mtimeMs + MTIME_TOLERANCE_MS) {
+      distNewest = Math.max(distNewest ?? 0, distMtime);
+      if (sourceMtime > distMtime + MTIME_TOLERANCE_MS) {
         stale = true;
       }
     }

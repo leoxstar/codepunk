@@ -4,8 +4,10 @@ import { appendBuildDoctorCheck, inspectCliBuild } from "../build-info.ts";
 import { resolveProject } from "../run/project.ts";
 
 export async function commandDoctor(options: CliOptions): Promise<number> {
-  const { paths, config, workspaceTrust } = await resolveProject(options);
-  const build = await inspectCliBuild();
+  const [{ paths, config, workspaceTrust }, build] = await Promise.all([
+    resolveProject(options),
+    inspectCliBuild(),
+  ]);
   const report = appendBuildDoctorCheck(
     await runDoctor({
       paths,
