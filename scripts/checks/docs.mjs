@@ -122,7 +122,7 @@ export async function checkDocumentationContract(root, add) {
   for (const requiredValue of [
     "`>=22.19.0`",
     "`12.18.0`",
-    "`1.6.0`",
+    "`1.7.0`",
     "`0.0.82`",
     "`1.3.27`",
     "`22.19.1`",

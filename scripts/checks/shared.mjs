@@ -95,10 +95,10 @@ export const REQUIRED_PRODUCT_FILES = [
 
 export const REVIEWED_CATALOG = {
   "@anthropic-ai/sandbox-runtime": "0.0.82",
-  "@earendil-works/pi-ai": "1.6.0",
-  "@earendil-works/pi-coding-agent": "1.6.0",
-  "@earendil-works/pi-mcp": "1.6.0",
-  "@earendil-works/pi-tui": "1.6.0",
+  "@earendil-works/pi-ai": "1.7.0",
+  "@earendil-works/pi-coding-agent": "1.7.0",
+  "@earendil-works/pi-mcp": "1.7.0",
+  "@earendil-works/pi-tui": "1.7.0",
   "@eslint/js": "10.0.1",
   "@types/node": "22.19.1",
   "@typescript/native": "npm:typescript@7.0.2",
@@ -196,7 +196,7 @@ export const ROOT_DEV_DEPENDENCIES = [
 ];
 
 export const REVIEWED_INSTALL_SCRIPTS = new Map([
-  ["@google/genai@2.32.0", "no-op preinstall; install scripts remain disabled"],
+  ["@google/genai@3.6.1", "no-op preinstall; install scripts remain disabled"],
   ["koffi@3.3.8", "native prebuild/build; install scripts remain disabled"],
   ["node-pty@1.1.0", "native prebuild/build; install scripts remain disabled"],
   ["protobufjs@7.6.6", "postinstall script; install scripts remain disabled"],

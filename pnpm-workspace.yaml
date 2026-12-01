@@ -3,10 +3,10 @@ packages:
 
 catalog:
   "@anthropic-ai/sandbox-runtime": "0.0.82"
-  "@earendil-works/pi-ai": "1.6.0"
-  "@earendil-works/pi-coding-agent": "1.6.0"
-  "@earendil-works/pi-mcp": "1.6.0"
-  "@earendil-works/pi-tui": "1.6.0"
+  "@earendil-works/pi-ai": "1.7.0"
+  "@earendil-works/pi-coding-agent": "1.7.0"
+  "@earendil-works/pi-mcp": "1.7.0"
+  "@earendil-works/pi-tui": "1.7.0"
   "@eslint/js": "10.0.1"
   "@types/node": "22.19.1"
   "@typescript/native": "npm:typescript@7.0.2"
@@ -33,3 +33,8 @@ ignoredBuiltDependencies:
   - koffi
   - node-pty
   - protobufjs
+allowBuilds:
+  esbuild: set this to true or false
+  koffi: set this to true or false
+  node-pty: set this to true or false
+  protobufjs: set this to true or false

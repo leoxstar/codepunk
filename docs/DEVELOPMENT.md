@@ -114,15 +114,15 @@ Runtime dependencies are exact and limited to:
 
 | Package                           | Version  | Manifest                        |
 | --------------------------------- | -------- | ------------------------------- |
-| `@earendil-works/pi-ai`           | `1.6.0`  | `packages/core`, `packages/cli` |
-| `@earendil-works/pi-coding-agent` | `1.6.0`  | `packages/core`, `packages/cli` |
-| `@earendil-works/pi-mcp`          | `1.6.0`  | `packages/core`, `packages/cli` |
-| `@earendil-works/pi-tui`          | `1.6.0`  | `packages/cli`                  |
+| `@earendil-works/pi-ai`           | `1.7.0`  | `packages/core`, `packages/cli` |
+| `@earendil-works/pi-coding-agent` | `1.7.0`  | `packages/core`, `packages/cli` |
+| `@earendil-works/pi-mcp`          | `1.7.0`  | `packages/core`, `packages/cli` |
+| `@earendil-works/pi-tui`          | `1.7.0`  | `packages/cli`                  |
 | `@anthropic-ai/sandbox-runtime`   | `0.0.82` | `packages/core`, `packages/cli` |
 | `typebox`                         | `1.3.27` | `packages/protocol`             |
 
 Root development dependencies are exact and limited to the Pi test harness
-packages (`1.6.0`), `node-pty` (`1.1.0`), ESLint (`10.15.0`) with `@eslint/js`
+packages (`1.7.0`), `node-pty` (`1.1.0`), ESLint (`10.15.0`) with `@eslint/js`
 (`10.0.1`), `typescript-eslint` (`8.74.0`), and `eslint-plugin-import-x`
 (`4.18.1`), Prettier (`3.10.1`), TypeScript `7.0.2` (`@typescript/native`) plus
 side-by-side TS `6.0.2` (`typescript`) for ESLint/scanner APIs, and
@@ -131,7 +131,7 @@ untracked runtime packages, unapproved overrides, and lifecycle scripts.
 Dependency changes require a reviewed lockfile diff.
 
 Install and CI commands use `--ignore-scripts`. The dependency tree contains
-four transitive packages with install scripts: `@google/genai@2.32.0`,
+four transitive packages with install scripts: `@google/genai@3.6.1`,
 `koffi@3.3.8`, `node-pty@1.1.0`, and `protobufjs@7.6.6`. None of those scripts
 run in this repository's install or CI flow. The workspace names all four in
 `ignoredBuiltDependencies`, and `deps.lock` structurally verifies every locked

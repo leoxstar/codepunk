@@ -13,9 +13,9 @@ gateway requests were also exercised; see Local evidence. The comparison is
 not a security test of the other products.
 
 The concrete host dependency is
-`@earendil-works/pi-coding-agent@1.6.0`; `pi-agent-core` is a transitive
+`@earendil-works/pi-coding-agent@1.7.0`; `pi-agent-core` is a transitive
 package at the same version. The CLI also declares
-`@earendil-works/pi-tui@1.6.0` directly because the pre-host trust prompt
+`@earendil-works/pi-tui@1.7.0` directly because the pre-host trust prompt
 uses its exported terminal components. Codepunk pins this surface rather than
 vendoring or forking the Pi execution engine.
 
@@ -423,8 +423,8 @@ instead of claiming hooks are disabled.
 The boundary is not an informal diagram; the product imports a small Pi
 surface and wraps it at two points:
 
-Current pin: `@earendil-works/pi-coding-agent@1.6.0`, with `pi-agent-core`
-at the same version transitively and `pi-tui@1.6.0` declared directly by the
+Current pin: `@earendil-works/pi-coding-agent@1.7.0`, with `pi-agent-core`
+at the same version transitively and `pi-tui@1.7.0` declared directly by the
 CLI. The imports live in `packages/core/src/adapters/pi/index.ts`,
 `packages/core/src/model/index.ts`, `packages/cli/src/tui/host-commands.ts`,
 `packages/cli/src/tui/extension.ts` (through the `tui.ts` facade),

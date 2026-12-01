@@ -1176,7 +1176,7 @@ export const loadExtraModule = () => import(extraModuleSpecifier);
     path: "docs/DEVELOPMENT.md",
     async apply(root) {
       return replaceFile(root, "docs/DEVELOPMENT.md", (content) =>
-        content.replaceAll("`1.6.0`", "`1.6.1`"),
+        content.replaceAll("`1.7.0`", "`1.7.1`"),
       );
     },
   },
@@ -1253,8 +1253,8 @@ export const loadExtraModule = () => import(extraModuleSpecifier);
     async apply(root) {
       return replaceFile(root, "pnpm-workspace.yaml", (content) =>
         content.replace(
-          '"@earendil-works/pi-ai": "1.6.0"',
-          '"@earendil-works/pi-ai": "^1.6.0"',
+          '"@earendil-works/pi-ai": "1.7.0"',
+          '"@earendil-works/pi-ai": "^1.7.0"',
         ),
       );
     },
