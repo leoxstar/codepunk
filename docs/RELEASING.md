@@ -34,7 +34,8 @@ publishing **only `codepunk-cli`** to the public npm registry:
   ```
 
 - `CHANGELOG.md` updated with `## [<version>]` (including the current security
-  advisory disposition for `GHSA-mrhx-c7xc-m3w5` if still applicable).
+  advisory dispositions for `GHSA-mrhx-c7xc-m3w5` and `GHSA-ghv9-86vm-4v8m` if
+  still applicable).
 - Confirm npm authentication and publish access for `codepunk-cli`:
 
   ```bash
@@ -87,8 +88,10 @@ pnpm run eval
 pnpm audit --json > /tmp/codepunk-audit.json || true
 ```
 
-Confirm that only the reviewed `GHSA-mrhx-c7xc-m3w5` high advisory appears. If
-any new high or critical advisory appears, stop and review before releasing.
+Confirm that only the reviewed `GHSA-mrhx-c7xc-m3w5` (high) and
+`GHSA-ghv9-86vm-4v8m` (critical, Windows batch-file spawning in upstream-pinned
+`cross-spawn@7.0.6`) advisories appear. If any new high or critical advisory
+appears, stop and review before releasing.
 
 Preview publishing with pnpm:
 

@@ -145,13 +145,21 @@ and pinned before those publication windows closed.
 
 ### Dependency review snapshot
 
-The dependency audit is not clean. `pnpm audit --json` exits `1` with one high
-finding for `zod@3.25.76` under advisory `GHSA-mrhx-c7xc-m3w5`. The vulnerable
-package is reachable through the pinned Pi packages and
-`@anthropic-ai/sandbox-runtime@0.0.83`. The reviewed direct pins do not provide
-a compatible patched version. This is an accepted-for-development review item,
-not a clean audit result. A release requires a reviewed dependency change or
-explicit risk acceptance.
+The dependency audit is not clean. `pnpm audit --json` exits `1` with two
+reviewed transitive findings:
+
+- `GHSA-mrhx-c7xc-m3w5` (high) on `zod@3.25.76`, reachable through the pinned Pi
+  packages and `@anthropic-ai/sandbox-runtime@0.0.83`.
+- `GHSA-ghv9-86vm-4v8m` (critical, Windows batch-file spawning) on
+  `cross-spawn@7.0.6`, exact-pinned by upstream
+  `@earendil-works/pi-coding-agent@1.7.0` and `@earendil-works/pi-mcp@1.7.0`
+  (only reached via user-configured or trusted-project MCP stdio server
+  commands, never model-supplied arguments).
+
+The reviewed direct pins do not yet provide upstream patched versions. These
+remain an accepted-for-development review item and explicitly risk-accepted
+for `0.1.3`, not a clean audit result. Any future release requires a reviewed
+dependency update or explicit risk acceptance.
 
 ## Tests and negative controls
 

@@ -90,6 +90,16 @@ and releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Fixed `inspectCliBuild` falsely reporting `source: STALE` for esbuild-bundled
   `packages/cli/dist/index.js` checkouts.
 
+### Security
+
+- Documented reviewed transitive advisory dispositions for `0.1.3`:
+  - `GHSA-mrhx-c7xc-m3w5` (high, `zod@3.25.76` via Pi SDKs and
+    `@anthropic-ai/sandbox-runtime@0.0.83`).
+  - `GHSA-ghv9-86vm-4v8m` (critical, `cross-spawn@7.0.6` Windows batch-file
+    spawning, exact-pinned by upstream `@earendil-works/pi-coding-agent@1.7.0`
+    and `@earendil-works/pi-mcp@1.7.0`; only reached by user-configured or
+    trusted-project MCP stdio server commands, not model-supplied arguments).
+
 ## [0.1.2]
 
 ### Added
