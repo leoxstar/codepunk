@@ -5,6 +5,67 @@ All notable changes to Codepunk are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Zero-dependency seeded property-testing engine (`tests/support/property.mjs`)
+  and 15 adversarial security and state-machine property suites
+  (`tests/invariants-security-properties.test.mjs`,
+  `tests/invariants-state-properties.test.mjs`) covering config floor
+  monotonicity, `model.enabled` glob soundness, path/symlink confinement,
+  bundled shell flag bypasses, SSRF/UTF-8 byte bounds, worker/non-worker
+  sandbox profiles, policy `write_set` and headless policy realpath bounds,
+  MCP config validation, `OSC7577_TOKEN` scrubbing, verdict dominance,
+  `SessionStore`, `wrapToolDefinition` budgets/taint, concurrent
+  `withClaimFileLock` mutual exclusion, `ApprovalBroker` replay protection,
+  and `AcpServer` concurrency/cancel exclusion.
+- Forwarded Pi 1.7.0 OSC 7501 `blockedKind` (`"permission"` / `"question"`) on
+  TUI approval and question dialogs.
+- Expanded standalone packed tarball E2E verification in
+  `tests/packaging.test.mjs` to exercise `config`, `permissions why` (including
+  escape denial), `trust`, `memory`, `mcp` CRUD + duplicate-header rejection,
+  and a real `codepunk acp` stdio JSON-RPC handshake on the installed binary.
+
+### Changed
+
+- Upgraded `@earendil-works/pi-{ai,coding-agent,mcp,tui}` from `1.6.0` to
+  `1.7.0` (migrating `showCacheMissNotices` to Pi 1.7.0's granular `notices`
+  settings while preserving `tui.cache_notices` config compatibility) and
+  `@anthropic-ai/sandbox-runtime` from `0.0.82` to `0.0.83`.
+- Minified CLI and `host-child.js` esbuild bundles, eliminated duplicate
+  `codepunk-protocol` copies, extracted zero-`typebox` protocol constants and
+  static config `KEY_SPECS`, decoupled `@earendil-works/pi-coding-agent` and
+  `@anthropic-ai/sandbox-runtime` from inspect/config/list cold paths,
+  parallelized `runDoctor` probes and `inspectCliBuild`, and added a pure-JS
+  `.git/HEAD` fast-path for `findDeliveryRoot`.
+  - Cold-start improvements: `doctor` `1,091 ms -> ~149 ms`, `skills`
+    `443 ms -> ~55 ms`, `models auth status` `466 ms -> ~72 ms`, `mcp`
+    `450 ms -> ~82 ms`, `capabilities` `473 ms -> ~81 ms`, `sessions list`
+    `168 ms -> ~58 ms`.
+  - Artifact size reductions: `host-child.js` `236.5 KB -> 6.6 KB`, CLI npm
+    tarball `977 KB / 5.71 MB -> 481.5 KB / 1.56 MB` with zero `.map` files.
+- Enforced `CORE_FUNCTION_LIMIT = 300` LOC across `packages/core/src/`,
+  cached repository-check AST analysis (`scripts/check-repo.mjs`), and
+  deduplicated session event schemas and config env bindings.
+
+### Fixed
+
+- Hardened read-only shell bundled-flag parsing (`sort -uo`, `tree -ao`,
+  `file -bC/-bf/-bm`, `du -sX`, `tail -n10f`, `fd -Hx/-HX`,
+  `grep/rg/git grep -if`), `cp/mv/install/ln -t`/`--target-directory` write
+  confinement, verdict `unverifiable` dominance and multi-sign-off validation,
+  and HTTP private-host trailing-dot / non-stream UTF-8 byte bounds.
+- Hardened worker sandbox `denyWrite` (`worktree/.git`,
+  `worktreeGitDir/{config,config.worktree,hooks,info}`,
+  `commonGitDir/config.worktree`), non-worker `workspaceRoot/.codepunk`
+  protection, `loadPolicyFiles` / `loadHeadlessPolicy` `resolveRealPath`
+  confinement, MCP stdio `cwd` realpath / case-insensitive duplicate headers /
+  `ENV_NAME` / OAuth `http(s)` URL validation, and `OSC7577_TOKEN` stripping
+  across sandbox, worker, background, and plugin child environments.
+- Fixed `inspectCliBuild` falsely reporting `source: STALE` for esbuild-bundled
+  `packages/cli/dist/index.js` checkouts.
+
 ## [0.1.2]
 
 ### Added
