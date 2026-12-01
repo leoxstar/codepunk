@@ -94,7 +94,7 @@ export const REQUIRED_PRODUCT_FILES = [
 ];
 
 export const REVIEWED_CATALOG = {
-  "@anthropic-ai/sandbox-runtime": "0.0.82",
+  "@anthropic-ai/sandbox-runtime": "0.0.83",
   "@earendil-works/pi-ai": "1.7.0",
   "@earendil-works/pi-coding-agent": "1.7.0",
   "@earendil-works/pi-mcp": "1.7.0",

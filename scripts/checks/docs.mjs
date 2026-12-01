@@ -123,7 +123,7 @@ export async function checkDocumentationContract(root, add) {
     "`>=22.19.0`",
     "`12.18.0`",
     "`1.7.0`",
-    "`0.0.82`",
+    "`0.0.83`",
     "`1.3.27`",
     "`22.19.1`",
     "`3.10.1`",

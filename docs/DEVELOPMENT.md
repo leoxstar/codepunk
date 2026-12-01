@@ -118,7 +118,7 @@ Runtime dependencies are exact and limited to:
 | `@earendil-works/pi-coding-agent` | `1.7.0`  | `packages/core`, `packages/cli` |
 | `@earendil-works/pi-mcp`          | `1.7.0`  | `packages/core`, `packages/cli` |
 | `@earendil-works/pi-tui`          | `1.7.0`  | `packages/cli`                  |
-| `@anthropic-ai/sandbox-runtime`   | `0.0.82` | `packages/core`, `packages/cli` |
+| `@anthropic-ai/sandbox-runtime`   | `0.0.83` | `packages/core`, `packages/cli` |
 | `typebox`                         | `1.3.27` | `packages/protocol`             |
 
 Root development dependencies are exact and limited to the Pi test harness
@@ -148,7 +148,7 @@ and pinned before those publication windows closed.
 The dependency audit is not clean. `pnpm audit --json` exits `1` with one high
 finding for `zod@3.25.76` under advisory `GHSA-mrhx-c7xc-m3w5`. The vulnerable
 package is reachable through the pinned Pi packages and
-`@anthropic-ai/sandbox-runtime@0.0.82`. The reviewed direct pins do not provide
+`@anthropic-ai/sandbox-runtime@0.0.83`. The reviewed direct pins do not provide
 a compatible patched version. This is an accepted-for-development review item,
 not a clean audit result. A release requires a reviewed dependency change or
 explicit risk acceptance.
