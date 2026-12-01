@@ -119,6 +119,9 @@ export {
 export {
   PLUGIN_MAX_FRAME_BYTES,
   PLUGIN_PROTOCOL_VERSION,
+} from "./plugin-constants.ts";
+
+export {
   PluginErrorCodeSchema,
   PluginFrameSchema,
   PluginRequestSchema,

@@ -1,9 +1,11 @@
 import { Type, type Static } from "typebox";
 import { NonEmptyStringSchema } from "./common.ts";
-import { SCHEMA_VERSIONS } from "./constants.ts";
+import {
+  PLUGIN_MAX_FRAME_BYTES,
+  PLUGIN_PROTOCOL_VERSION,
+} from "./plugin-constants.ts";
 
-export const PLUGIN_PROTOCOL_VERSION = SCHEMA_VERSIONS.plugin;
-export const PLUGIN_MAX_FRAME_BYTES = 1024 * 1024;
+export { PLUGIN_MAX_FRAME_BYTES, PLUGIN_PROTOCOL_VERSION };
 
 export const PluginMethodSchema = Type.Union([
   Type.Literal("health"),

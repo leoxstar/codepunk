@@ -236,6 +236,7 @@ async function main() {
     entryPoints: [path.join(CLI_DIR, "src", "index.ts")],
     bundle: true,
     splitting: true,
+    minify: true,
     platform: "node",
     format: "esm",
     target: "node22",
@@ -256,11 +257,13 @@ async function main() {
       path.join(REPO_ROOT, "packages", "core", "src", "plugin-host.ts"),
     ],
     bundle: true,
+    minify: true,
     platform: "node",
     format: "esm",
     target: "node22",
     sourcemap,
     outfile: path.join(CLI_DIR, "dist", "host-child.js"),
+    plugins: [expandCoreBarrelPlugin()],
     define,
   });
 }
