@@ -8,7 +8,6 @@ import {
   type AgentSessionEvent,
   type AgentSessionServices,
   type ExtensionError,
-  type ExtensionToolContext,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { AgentState, PlanStep, TodoItem } from "codepunk-protocol";
@@ -16,7 +15,6 @@ import {
   loadContext,
   truncateContextAtTurnBoundary,
 } from "../../../state/context/index.ts";
-import { MCP_RESOURCE_TOOL_NAMES } from "../../../shared/mcp-names.ts";
 import {
   isFallbackModel,
   modelReference,
@@ -33,19 +31,20 @@ import {
   type SessionWriter,
 } from "../../../state/session/index.ts";
 import {
-  TOOL_SEARCH_TOOL_NAME,
   createCodepunkToolDefinitions,
-  createToolSearchTool,
-  shouldDeferMcpTools,
   type CodepunkToolName,
 } from "../../../capabilities/tools/index.ts";
 import { readWorkState } from "../../../capabilities/work/index.ts";
 import {
   createToolExecutionState,
-  wrapToolDefinition,
   wrapToolDefinitions,
   type ToolWrapOptions,
 } from "../../wrap/index.ts";
+import {
+  activeToolNamesForWrapped,
+  buildExtraToolDefinitions,
+  executePluginProductTool,
+} from "./tool-bridge.ts";
 import { configureHostModelSelection } from "./fallback-setup.ts";
 import {
   additionalExtensionPaths,
@@ -665,38 +664,14 @@ export async function createPiHost(
     );
     const buildExtraDefinitions = (
       rawExtra: readonly ToolDefinition<any, any, any>[],
-    ): ToolDefinition<any, any, any>[] => {
-      if (!shouldDeferMcpTools(rawExtra, options.lazyMcp)) {
-        return [...rawExtra];
-      }
-      const deferredExtra = rawExtra.map((definition) =>
-        definition.name.startsWith("mcp__")
-          ? { ...definition, exposure: "deferred" as const }
-          : definition,
-      );
-      return [createToolSearchTool(() => session), ...deferredExtra];
-    };
+    ): ToolDefinition<any, any, any>[] =>
+      buildExtraToolDefinitions(rawExtra, options.lazyMcp, () => session);
     const definitions = [
       ...baseDefinitions,
       ...buildExtraDefinitions(options.extraTools ?? []),
     ];
     const wrapped = await wrapToolDefinitions(definitions, wrapOptions);
-    const mcpToolPatterns = [
-      "mcp__*",
-      "plugin__*",
-      TOOL_SEARCH_TOOL_NAME,
-      ...[...MCP_RESOURCE_TOOL_NAMES].filter(
-        (name) => !wrapped.some((definition) => definition.name === name),
-      ),
-    ];
-    const activeNames = [
-      ...new Set([
-        ...wrapped
-          .filter((definition) => definition.exposure !== "deferred")
-          .map((definition) => definition.name),
-        ...mcpToolPatterns,
-      ]),
-    ];
+    const activeNames = activeToolNamesForWrapped(wrapped);
     const created = await createAgentSessionFromServices({
       services,
       sessionManager,
@@ -872,77 +847,14 @@ export async function createPiHost(
         await appendEvent(kind, data);
       },
       async executeProductToolAsPlugin(input) {
-        if (session === null) {
-          throw new HostIsolationError("Pi session is not ready");
-        }
-        const baseDefinition = baseDefinitions.find(
-          (definition) => definition.name === input.toolName,
-        );
-        if (baseDefinition === undefined) {
-          return {
-            result: {
-              content: [
-                {
-                  type: "text",
-                  text: `denied: plugin.capability_denied (tool ${input.toolName} is not available)`,
-                },
-              ],
-              details: {},
-              isError: true,
-            },
-            decision: "deny",
-            rule: "plugin.capability_denied",
-            reason: `tool ${input.toolName} is not available`,
-          };
-        }
-        let observedOutcome: {
-          decision: "allow" | "deny";
-          rule: string;
-          reason: string | null;
-        } = {
-          decision: "deny",
-          rule: "policy.default",
-          reason: "tool did not complete",
-        };
-        const additionalRoots = [
-          ...new Set([
-            ...(wrapOptions.additionalRoots ?? []),
-            ...input.manifest.readRoots,
-            ...input.manifest.writeRoots,
-          ]),
-        ];
-        const writeSet = [
-          ...new Set([
-            ...(wrapOptions.writeSet ?? []),
-            ...input.manifest.writeRoots,
-          ]),
-        ];
-        const pluginWrapped = await wrapToolDefinition(baseDefinition, {
-          ...wrapOptions,
-          runId: currentRunId,
-          additionalRoots,
-          writeSet,
-          pluginMeta: {
-            pluginId: input.manifest.id,
-            pluginManifestSha256: input.manifest.manifestSha256,
-          },
-          onToolOutcome: (outcome) => {
-            observedOutcome = outcome;
-          },
+        return executePluginProductTool({
+          session,
+          baseDefinitions,
+          wrapOptions,
+          currentRunId,
+          cwd,
+          call: input,
         });
-        const result = await pluginWrapped.execute(
-          input.toolCallId,
-          input.params,
-          input.signal,
-          undefined,
-          { cwd } as ExtensionToolContext,
-        );
-        return {
-          result,
-          decision: observedOutcome.decision,
-          rule: observedOutcome.rule,
-          reason: observedOutcome.reason,
-        };
       },
       async dispose(): Promise<void> {
         if (disposed) {

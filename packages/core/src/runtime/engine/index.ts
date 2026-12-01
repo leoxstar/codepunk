@@ -17,7 +17,6 @@ import {
   ConfigError,
   loadConfig,
   piSettings,
-  type CodepunkConfig,
 } from "../../foundation/config/index.ts";
 import {
   headlessLayer,
@@ -46,11 +45,9 @@ import {
 } from "../../state/model/index.ts";
 import {
   filesystemFullStartupIssue,
-  readOnlyLiveSwitchIssue,
-  readOnlyLiveWidenIssue,
   shellUnavailableReason,
 } from "../../security/permissions/index.ts";
-import { createUlid, sha256Text } from "../../platform/hash.ts";
+import { createUlid } from "../../platform/hash.ts";
 import { relativeDisplayPath } from "../../platform/path.ts";
 import {
   assertProjectConfigSafe,
@@ -87,12 +84,15 @@ import {
   evidenceRunPath,
 } from "../../security/verdict/store.ts";
 import {
-  isPlanModeReadOnlyTool,
-  planContentHash,
   readPlanModeState,
   readWorkState,
-  type PlanModeState,
 } from "../../capabilities/work/index.ts";
+import {
+  createRuntimeControls,
+  recordPostHookStartupEvents,
+  recordPreHookStartupEvents,
+  startDeferredMcpLoad,
+} from "./controls.ts";
 import {
   closePendingSandboxForStartupFailure,
   effectiveTools,
@@ -794,28 +794,10 @@ async function createRuntimeInner(
   };
   await wirePluginBundle(pluginState.current);
 
-  await host.recordEvent("autonomy/profile", {
-    profile: autonomy.profile,
-    source: autonomy.source,
-    rules_sha256: autonomy.rulesSha256,
-    rules: autonomy.rules.map((rule) => ({
-      id: rule.id,
-      argv: [...rule.argv],
-      cwd: rule.cwd,
-      executable_sha256: rule.executable_sha256,
-      rule_sha256: rule.rule_sha256,
-    })),
-  });
-  await host.recordEvent("trust/decision", {
-    cwd: workspaceTrust.cwd,
-    root: workspaceTrust.root,
-    decision: workspaceTrust.trusted ? "trusted" : "untrusted",
-    mode: workspaceTrust.mode,
-    source: workspaceTrust.source,
-    resources: [...workspaceTrust.resources],
-    skipped: skippedProjectResources(workspaceTrust),
-    grants: { ...workspaceTrust.grants },
-    available: [...workspaceTrust.available],
+  await recordPreHookStartupEvents({
+    host,
+    autonomy,
+    workspaceTrust,
   });
   try {
     await hooks.run(
@@ -833,187 +815,45 @@ async function createRuntimeInner(
     await host.dispose().catch(() => undefined);
     throw error;
   }
-  if (skills.skills.length > 0) {
-    await host.recordEvent("skill/loaded", {
-      skills: skills.skills.map((skill) => ({
-        name: skill.name,
-        scope: skill.scope,
-        sha256: skill.sha256,
-        bytes: skill.bytes,
-      })),
-      block_sha256: sha256Text(skills.block),
-    });
-  }
-  for (const start of mcpStarts) {
-    await host.recordEvent("mcp/server_start", start);
-  }
+  await recordPostHookStartupEvents({
+    host,
+    skills,
+    mcpStarts,
+  });
   let runtimeDisposed = false;
   if (startDeferredMcp) {
-    mcpReady = (async () => {
-      const deferredStarts: McpServerStart[] = [];
-      try {
-        const next = await loadMcpTools({
-          paths,
-          projectTrusted: projectMcpTrusted,
-          strict: false,
-          onServerStart: (start) => {
-            deferredStarts.push(start);
-          },
-        });
-        if (runtimeDisposed) {
-          await next.close().catch(() => undefined);
-          return;
-        }
-        const hasNewTools =
-          next.tools.length > 0 || next.resourceTools.length > 0;
-        if (hasNewTools) {
-          const executeReload = async (): Promise<void> => {
-            if (runtimeDisposed) {
-              return;
-            }
-            if (host.session.isStreaming || host.session.isCompacting) {
-              await host.session.waitForIdle().catch(() => undefined);
-            }
-            if (runtimeDisposed) {
-              return;
-            }
-            await host.replaceExtraTools([
-              ...next.tools,
-              ...next.resourceTools,
-              ...pluginState.current.tools,
-            ]);
-            await host.session.reload();
-          };
-          if (options.runDeferredMcpReload !== undefined) {
-            await options.runDeferredMcpReload(executeReload);
-          } else {
-            await executeReload();
-          }
-        }
-        if (runtimeDisposed) {
-          await next.close().catch(() => undefined);
-          return;
-        }
-        const previous = mcp;
+    mcpReady = startDeferredMcpLoad({
+      paths,
+      projectMcpTrusted,
+      host,
+      pluginState,
+      runDeferredMcpReload: options.runDeferredMcpReload,
+      isDisposed: () => runtimeDisposed,
+      getMcp: () => mcp,
+      setMcp: (next) => {
         mcp = next;
-        await previous.close().catch(() => undefined);
-        for (const start of deferredStarts) {
-          await host
-            .recordEvent("mcp/server_start", start)
-            .catch(() => undefined);
-        }
-        for (const failure of next.failures) {
-          mcpStartupWarnings.push(
-            `MCP server ${failure.server} skipped: ${failure.message}`,
-          );
-        }
-        mcpStatus =
-          next.failures.length > 0 && next.servers.length === 0
-            ? "failed"
-            : "ready";
-      } catch (error) {
-        mcpStatus = "failed";
-        mcpStartupWarnings.push(
-          `MCP startup failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    })();
+      },
+      setMcpStatus: (status) => {
+        mcpStatus = status;
+      },
+      mcpStartupWarnings,
+    });
   }
 
-  const applyApprovalMode = (
-    mode: CodepunkConfig["approval"]["mode"],
-  ): void => {
-    config.approval.mode = mode;
-    if (mode === "allow" || mode === "deny") {
-      approval.clearSessionGrants();
-    }
-    approval.replaceChannel(
-      mode === "deny" ? null : interactiveApprovalChannel,
-    );
-  };
-
-  const applyAutonomy = async (
-    next: CodepunkConfig["autonomy"],
-  ): Promise<void> => {
-    const activeSandbox = sandboxSetup.getSandbox();
-    if (next.profile === "read-only") {
-      const issue = readOnlyLiveSwitchIssue({
-        pluginsEnabled: pluginState.current.summary.enabled,
-        mcpServers: mcp.servers,
-        sandboxStartedWritable: activeSandbox?.sandboxed === true && !readOnly,
-      });
-      if (issue !== null) {
-        throw new Error(issue);
-      }
-    } else if (autonomy.profile === "read-only") {
-      const issue = readOnlyLiveWidenIssue({
-        target: next.profile,
-        sandboxStartedReadOnly: activeSandbox?.sandboxed === true && readOnly,
-      });
-      if (issue !== null) {
-        throw new Error(issue);
-      }
-    }
-
-    let rules: readonly ScopedRule[] = autonomy.rules;
-    let rulesSha256 = autonomy.rulesSha256;
-    if (next.profile === "scoped") {
-      const loaded = await loadScopedRules(next.scoped_rules!, paths);
-      rules = loaded.rules;
-      rulesSha256 = loaded.rulesSha256;
-    }
-
-    const previousProfile = autonomy.profile;
-    const previousRules = autonomy.rules;
-    const previousRulesSha256 = autonomy.rulesSha256;
-    try {
-      if (next.profile === "scoped") {
-        autonomy.replaceRules(rules, rulesSha256);
-      }
-      autonomy.setProfile(next.profile);
-    } catch (error) {
-      autonomy.replaceRules(previousRules, previousRulesSha256);
-      autonomy.setProfile(previousProfile);
-      throw error;
-    }
-    config.autonomy = structuredClone(next);
-  };
-
-  let toolNamesBeforePlanMode: string[] | null = null;
-  const applyPlanModeToolSurface = (mode: PlanModeState["mode"]): void => {
-    if (mode === "planning") {
-      if (toolNamesBeforePlanMode === null) {
-        toolNamesBeforePlanMode = host.session.getActiveToolNames();
-      }
-      const readOnlyTools = host.session
-        .getAllTools()
-        .map((tool) => tool.name)
-        .filter(isPlanModeReadOnlyTool);
-      host.session.setActiveToolsByName(readOnlyTools);
-      return;
-    }
-    if (toolNamesBeforePlanMode !== null) {
-      host.session.setActiveToolsByName(toolNamesBeforePlanMode);
-      toolNamesBeforePlanMode = null;
-    }
-  };
-  const appendPlanMode = async (
-    mode: PlanModeState["mode"],
-    planSha256: string | null,
-  ): Promise<PlanModeState> => {
-    const planState = {
-      mode,
-      plan_sha256: planSha256,
-      updated_at: (options.now?.() ?? new Date()).toISOString(),
-    };
-    await session.append("plan_mode/update", planState);
-    applyPlanModeToolSurface(mode);
-    return planState;
-  };
-  const currentPlanMode = readPlanModeState(session.allEvents);
-  if (currentPlanMode?.mode === "planning") {
-    applyPlanModeToolSurface("planning");
-  }
+  const { applyApprovalMode, applyAutonomy, planMode } = createRuntimeControls({
+    config,
+    paths,
+    host,
+    session,
+    approval,
+    interactiveApprovalChannel,
+    autonomy,
+    pluginState,
+    getMcp: () => mcp,
+    getSandbox: () => sandboxSetup.getSandbox(),
+    readOnly,
+    now: options.now,
+  });
 
   const primaryModel =
     host.primaryModel ??
@@ -1119,39 +959,7 @@ async function createRuntimeInner(
       });
     },
     setApprovalMode: applyApprovalMode,
-    planMode: {
-      state() {
-        return readPlanModeState(session.allEvents);
-      },
-      async enter() {
-        const current = readPlanModeState(session.allEvents);
-        if (current?.mode === "planning") {
-          return current;
-        }
-        return appendPlanMode("planning", null);
-      },
-      async approve() {
-        const plan = readWorkState(session.allEvents).plan;
-        const hash = planContentHash(plan);
-        if (hash === null) {
-          throw new Error(
-            "No plan to approve. Record a plan with the plan tool first.",
-          );
-        }
-        const current = readPlanModeState(session.allEvents);
-        if (current?.mode === "executing" && current.plan_sha256 === hash) {
-          return current;
-        }
-        return appendPlanMode("executing", hash);
-      },
-      async exit() {
-        const current = readPlanModeState(session.allEvents);
-        if (current?.mode === "off") {
-          return current;
-        }
-        return appendPlanMode("off", null);
-      },
-    },
+    planMode,
     ...reloaders,
     async dispose() {
       runtimeDisposed = true;

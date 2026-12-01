@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkRepository } from "../scripts/check-repo.mjs";
+import { CORE_SOURCE_FILE_LIMIT } from "../scripts/checks/shared.mjs";
 import { importCore } from "./support/core.mjs";
 import { withTempDirectory } from "./support/helpers.mjs";
 
@@ -26,7 +27,7 @@ async function listCoreTsFiles(dir) {
   return results.sort();
 }
 
-test("every packages/core/src TypeScript file stays within 1500 lines and preserves core exports", async () => {
+test("every packages/core/src TypeScript file stays within CORE_SOURCE_FILE_LIMIT and preserves core exports", async () => {
   const core = await importCore();
   assert.equal(typeof core.createPiHost, "function");
   assert.equal(typeof core.createRuntime, "function");
@@ -42,18 +43,19 @@ test("every packages/core/src TypeScript file stays within 1500 lines and preser
       ? content.slice(0, -1).split("\n").length
       : content.split("\n").length;
     assert.ok(
-      lines <= 1500,
-      `${path.relative(REPO_ROOT, file)} has ${lines} lines (limit 1500)`,
+      lines <= CORE_SOURCE_FILE_LIMIT,
+      `${path.relative(REPO_ROOT, file)} has ${lines} lines (limit ${CORE_SOURCE_FILE_LIMIT})`,
     );
   }
 });
 
-test("checkRepository core.size negative control rejects >1500-line core source files", async () => {
+test("checkRepository core.size negative control rejects >CORE_SOURCE_FILE_LIMIT core source files", async () => {
   await withTempDirectory("codepunk-core-size-gate-", async (tempRoot) => {
     const coreDir = path.join(tempRoot, "packages", "core", "src");
     await fs.mkdir(coreDir, { recursive: true });
+    const overLimit = CORE_SOURCE_FILE_LIMIT + 5;
     const oversizedLines = Array.from(
-      { length: 1505 },
+      { length: overLimit },
       (_, idx) => `export const v${idx} = ${idx};`,
     ).join("\n");
     await fs.writeFile(
@@ -72,6 +74,9 @@ test("checkRepository core.size negative control rejects >1500-line core source 
       coreSizeFinding,
       `expected core.size finding, got: ${JSON.stringify(result.errors)}`,
     );
-    assert.match(coreSizeFinding.message, /1505 lines; limit is 1500/u);
+    assert.match(
+      coreSizeFinding.message,
+      new RegExp(`${overLimit} lines; limit is ${CORE_SOURCE_FILE_LIMIT}`, "u"),
+    );
   });
 });

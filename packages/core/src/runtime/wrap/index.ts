@@ -1,79 +1,60 @@
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import type { EvidenceRecord } from "codepunk-protocol";
 import { validateSchema } from "codepunk-protocol";
-import {
-  boundedToolOutput,
-  estimateTextTokens,
-  foldTestRunnerOutput,
-  redactOutputPreview,
-  writeToolOutputArtifact,
-  type ToolOutputArtifact,
-} from "../../foundation/artifacts/index.ts";
-import {
-  diagnoseFileContent,
-  formatDiagnosticsSummary,
-  formatEditAnchorHints,
-} from "../../capabilities/diagnostics/index.ts";
+import { redactOutputPreview } from "../../foundation/artifacts/index.ts";
 import { outputSha } from "../../foundation/evidence/index.ts";
 import {
-  canReviewerResolveApproval,
   resolvePermissionGate,
   shellUnavailableReason as defaultShellUnavailableReason,
 } from "../../security/permissions/index.ts";
 import { canonicalJson, recordHash, sha256Text } from "../../platform/hash.ts";
-import { normalizeAbsolute, relativeDisplayPath } from "../../platform/path.ts";
+import { relativeDisplayPath } from "../../platform/path.ts";
 import {
   decidePolicy,
   policyRequestForCall,
 } from "../../security/policy/index.ts";
-import type { ReviewResult } from "../reviewer/index.ts";
 import { UnsandboxedShell } from "../../security/sandbox/index.ts";
 import {
-  extractEditReplacements,
   toolExecutionPolicy,
   withShellProviderOverride,
 } from "../../capabilities/tools/index.ts";
 import { evaluatePlanModeGate } from "../../capabilities/work/index.ts";
 import {
+  applyLoopAndBudgetGuards,
+  resolveApprovalAndReview,
+  verifyHeadlessExecCall,
+  type DecisionState,
+} from "./approval-flow.ts";
+import {
   acquireToolMutation,
   alreadyAppliedResult,
   applyShellEscalations,
-  approvalArguments,
-  approvalFailure,
-  approvalReason,
   argvParam,
   baseRecord,
   boundedApprovalPreview,
   canonicalShellArgv,
-  coveragePreview,
   createToolExecutionState,
   denyPlanMode,
   diffHash,
-  diffPreview,
   evidenceSource,
-  exactApprovalArgv,
   executionStateFor,
   extractTaintOrigin,
-  formatEscalatedApprovalReason,
   isShellTool,
-  loopFingerprint,
   memoryEvidence,
   memoryRetrieval,
   mutationIdempotencyKey,
-  recordApprovalAnswer,
   redactApprovalValue,
   resolveApprovalMode,
   resolveSandbox,
   resultText,
-  resultWithBoundedOutput,
   shellCoverage,
   snapshotFile,
   structuredNumber,
-  structuredString,
   targetPath,
   textResult,
   verifyMutationResult,
 } from "./helpers.ts";
+import { annotateMutationResult, prepareToolOutput } from "./post-exec.ts";
 import {
   NONE_SANDBOX,
   type AnyToolDefinition,
@@ -325,22 +306,24 @@ export async function wrapToolDefinition(
             ? { forceShellApproval: options.forceShellApproval }
             : {}),
         });
-        let finalDecision = escalated.decision;
-        let finalRule = gate.rule;
-        let finalRuleSha256 = gate.rule_sha256;
-        let finalReason = gate.reason;
+        const decisionState: DecisionState = {
+          decision: escalated.decision,
+          rule: gate.rule,
+          ruleSha256: gate.rule_sha256,
+          reason: gate.reason,
+          budgetExceeded: undefined,
+        };
         const consultApproval = escalated.consultApproval;
         const taintEscalated = escalated.taintEscalated;
         const degradedShellEscalated = escalated.degradedShellEscalated;
-        let budgetExceeded: EvidenceRecord["budget_exceeded"];
         const autonomyEvidence = () =>
           autonomy === null ? null : autonomy.evidence(scopedRule);
         if (isShellTool(definition.name) && sandboxProvider === null) {
-          if (finalDecision !== "deny") {
-            finalDecision = "deny";
-            finalRule = "sandbox.unavailable";
-            finalRuleSha256 = recordHash({ rule: finalRule });
-            finalReason =
+          if (decisionState.decision !== "deny") {
+            decisionState.decision = "deny";
+            decisionState.rule = "sandbox.unavailable";
+            decisionState.ruleSha256 = recordHash({ rule: decisionState.rule });
+            decisionState.reason =
               typeof options.shellUnavailableReason === "function"
                 ? options.shellUnavailableReason()
                 : (options.shellUnavailableReason ??
@@ -348,89 +331,16 @@ export async function wrapToolDefinition(
           }
         }
 
-        if (
-          finalDecision !== "deny" &&
-          loopArgv !== null &&
-          isShellTool(definition.name)
-        ) {
-          const fingerprint = loopFingerprint(
-            definition.name,
-            loopArgv,
-            options.cwd,
-          );
-          if (executionState.lastLoopFingerprint === fingerprint) {
-            executionState.repeatCount += 1;
-          } else {
-            executionState.lastLoopFingerprint = fingerprint;
-            executionState.repeatCount = 1;
-          }
-          const threshold = 3;
-          if (executionState.repeatCount > threshold) {
-            finalDecision = "deny";
-            finalRule = "loop_guard";
-            finalRuleSha256 = recordHash({ rule: finalRule });
-            finalReason = `the same command repeated ${executionState.repeatCount} times in a row (threshold ${threshold})`;
-            await options.onExecutionEvent?.("loop_guard", {
-              run_id: options.runId,
-              tool: definition.name,
-              canonical_argv: [...loopArgv],
-              cwd: normalizeAbsolute(options.cwd),
-              repeat_count: executionState.repeatCount,
-              threshold,
-              decision: "deny",
-            });
-          }
-        }
-
-        if (finalDecision !== "deny") {
-          const maxToolCalls = options.budget?.maxToolCalls;
-          if (
-            maxToolCalls !== undefined &&
-            executionState.usedToolCalls >= maxToolCalls
-          ) {
-            budgetExceeded = {
-              run_id: options.runId,
-              limit_kind: "tool_calls",
-              limit: maxToolCalls,
-              used: executionState.usedToolCalls,
-              action: "reject_call",
-            };
-            finalDecision = "deny";
-            finalRule = "budget.tool_calls";
-            finalRuleSha256 = recordHash({ rule: finalRule });
-            finalReason = `tool call budget exhausted (${executionState.usedToolCalls}/${maxToolCalls}); the call was not executed`;
-            await options.onExecutionEvent?.("budget/exceeded", budgetExceeded);
-          } else {
-            const maxWallMs = options.budget?.maxWallMs;
-            const elapsedMs = Math.max(
-              0,
-              Math.round(performance.now() - executionState.wallStartedAt),
-            );
-            if (maxWallMs !== undefined && elapsedMs >= maxWallMs) {
-              budgetExceeded = {
-                run_id: options.runId,
-                limit_kind: "wall_ms",
-                limit: maxWallMs,
-                used: elapsedMs,
-                action: "abort_run",
-              };
-              finalDecision = "deny";
-              finalRule = "budget.wall_ms";
-              finalRuleSha256 = recordHash({ rule: finalRule });
-              finalReason = `wall-clock budget exhausted (${elapsedMs}/${maxWallMs} ms); the call was not executed`;
-              await options.onExecutionEvent?.(
-                "budget/exceeded",
-                budgetExceeded,
-              );
-              await options.onBudgetAbort?.();
-            } else {
-              executionState.usedToolCalls += 1;
-            }
-          }
-        }
+        await applyLoopAndBudgetGuards({
+          toolName: definition.name,
+          loopArgv,
+          options,
+          executionState,
+          state: decisionState,
+        });
 
         if (
-          finalDecision === "allow" &&
+          decisionState.decision === "allow" &&
           idempotencyKey !== null &&
           target !== null &&
           before !== null
@@ -488,205 +398,51 @@ export async function wrapToolDefinition(
           }
         }
 
-        if (finalDecision !== "deny" && consultApproval) {
-          const approvalArgv = exactApprovalArgv(
-            definition.name,
+        if (decisionState.decision !== "deny" && consultApproval) {
+          const approvalResult = await resolveApprovalAndReview({
+            toolName: definition.name,
+            toolCallId,
+            params,
             command,
             commandArgv,
-          );
-          const preview = await diffPreview(
-            definition.name,
-            params,
             target,
             before,
-            options.workspaceRoot,
-          );
-          const coverage = coveragePreview(definition.name, sandboxProvider);
-          const args = approvalArguments(definition.name, params);
-          const approvalPath =
-            typeof policy.match.path === "string" ? policy.match.path : target;
-          const baseReason = approvalReason(
             policy,
-            gate.reason,
-            options.networkAllowedDomains,
-            options.networkDeniedDomains,
-          );
-          const requestReason = formatEscalatedApprovalReason({
-            baseReason,
+            gate,
+            approvalMode,
+            sandboxProvider,
             taintEscalated,
             degradedShellEscalated,
-            taintedBy: executionState.taintedBy,
+            executionState,
+            options,
+            signal,
+            state: decisionState,
           });
-          const reviewer = options.reviewer ?? null;
-          let review: ReviewResult | null = null;
-          if (
-            !taintEscalated &&
-            reviewer !== null &&
-            approvalMode === "auto" &&
-            gate.rule !== "scoped.unmatched" &&
-            canReviewerResolveApproval(gate.approval_class)
-          ) {
-            try {
-              review = await reviewer.review(
-                {
-                  tool: definition.name,
-                  command,
-                  argv: approvalArgv,
-                  cwd: options.cwd,
-                  path: approvalPath,
-                  approvalClass: gate.approval_class,
-                  policyRule: policy.rule,
-                  policyReason: policy.reason,
-                  approvalReason: requestReason,
-                  argsPreview: args?.preview ?? null,
-                  argsSha256: args?.sha256 ?? null,
-                  diffSha256: preview?.sha256 ?? null,
-                },
-                signal,
-              );
-            } catch {
-              review = null;
-            }
-            if (review !== null) {
-              reviewerEvidence = review.evidence;
-            }
-          }
-          let reviewResolved = false;
-          if (review !== null && review.decision === "allow") {
-            finalDecision = "allow";
-            finalRule = "reviewer.model.allow";
-            finalRuleSha256 = recordHash({ rule: finalRule });
-            finalReason = `reviewer allowed: ${review.reason}`;
-            reviewResolved = true;
-          } else if (review !== null && review.decision === "deny") {
-            finalDecision = "deny";
-            finalRule = "reviewer.model.deny";
-            finalRuleSha256 = recordHash({ rule: finalRule });
-            finalReason = `reviewer denied: ${review.reason}`;
-            reviewResolved = true;
-          }
-          if (!reviewResolved) {
-            if (options.approval === null || options.approval === undefined) {
-              finalDecision = "deny";
-              finalRule = taintEscalated
-                ? "taint.untrusted_context"
-                : review === null
-                  ? "approval.unavailable"
-                  : "reviewer.abstained";
-              finalRuleSha256 = recordHash({ rule: finalRule });
-              finalReason = taintEscalated
-                ? `${requestReason}; interactive human approval is required after untrusted web ingestion`
-                : review === null
-                  ? gate.reason
-                  : `reviewer abstained and no interactive approval channel is available: ${review.reason}`;
-            } else {
-              const approval = await options.approval.request({
-                sessionId: options.sessionId,
-                workerId: options.workerId ?? "local",
-                toolCallId,
-                tool: definition.name,
-                command,
-                ...(approvalArgv === null ? {} : { argv: approvalArgv }),
-                cwd: options.cwd,
-                path: approvalPath,
-                reason: requestReason,
-                ...(args === null
-                  ? {}
-                  : {
-                      argsPreview: args.preview,
-                      argsSha256: args.sha256,
-                    }),
-                ...(preview === null
-                  ? {}
-                  : {
-                      diffPreview: preview.text,
-                      diffSha256: preview.sha256,
-                    }),
-                ...(coverage === undefined
-                  ? {}
-                  : { coveragePreview: coverage }),
-              });
-              approvalEvidence = approval.evidence;
-              await recordApprovalAnswer(options, approval.answer);
-              if (!approval.approved) {
-                const failure = approvalFailure(approval);
-                finalDecision = "deny";
-                finalRule =
-                  taintEscalated && failure.rule === "approval.unavailable"
-                    ? "taint.untrusted_context"
-                    : failure.rule;
-                finalRuleSha256 = recordHash({ rule: finalRule });
-                finalReason =
-                  taintEscalated && failure.rule === "approval.unavailable"
-                    ? `${requestReason}; interactive human approval is required after untrusted web ingestion`
-                    : failure.reason;
-              } else if (
-                approval.unsandboxedOnce === true &&
-                (options.mode !== "interactive" ||
-                  !isShellTool(definition.name))
-              ) {
-                finalDecision = "deny";
-                finalRule = "sandbox.unsandboxed_forbidden";
-                finalRuleSha256 = recordHash({ rule: finalRule });
-                finalReason =
-                  "single-call unsandboxed execution is only permitted for interactive shell calls";
-              } else {
-                finalDecision = "allow";
-                if (approval.unsandboxedOnce === true) {
-                  unsandboxedOnce = true;
-                }
-              }
-            }
-          }
+          approvalEvidence = approvalResult.approvalEvidence;
+          reviewerEvidence = approvalResult.reviewerEvidence;
+          unsandboxedOnce = approvalResult.unsandboxedOnce;
         }
 
-        if (
-          definition.name === "exec" &&
-          commandArgv !== null &&
-          options.verifyExec !== undefined
-        ) {
-          let issue: string | null;
-          try {
-            issue = await options.verifyExec(commandArgv, options.cwd);
-          } catch (error) {
-            issue = `headless exec verification failed: ${
-              error instanceof Error ? error.message : String(error)
-            }`;
-          }
-          if (issue !== null) {
-            await options.ledger.append(
-              baseRecord(options, {
-                source: evidenceSource(definition.name),
-                tool: definition.name,
-                toolCallId,
-                decision: "deny",
-                rule: "exec.verification_failed",
-                ruleSha256: recordHash({ rule: "exec.verification_failed" }),
-                policyLayers: policy.layers,
-                approval: approvalEvidence,
-                reviewer: reviewerEvidence,
-                autonomy: autonomyEvidence(),
-                command: null,
-                commandArgv,
-                pathTarget: null,
-                sandbox: sandboxProvider?.descriptor ?? NONE_SANDBOX,
-                coverage: "uncovered",
-                coverageBasis: ["policy", "digest"],
-                exitCode: null,
-                durationMs: 0,
-                beforeSha256: null,
-                afterSha256: null,
-                diffSha256: null,
-                outputRef: null,
-                outputSha256: outputSha(issue),
-                outputPreview: issue,
-                emptyResult: null,
-                executor: null,
-              }),
-            );
-            return textResult(`denied: ${issue}`);
-          }
+        const execVerifyDenied = await verifyHeadlessExecCall({
+          toolName: definition.name,
+          toolCallId,
+          commandArgv,
+          policy,
+          approvalEvidence,
+          reviewerEvidence,
+          autonomyEvidence,
+          sandboxProvider,
+          options,
+        });
+        if (execVerifyDenied !== null) {
+          return execVerifyDenied;
         }
+
+        let finalDecision = decisionState.decision;
+        let finalRule = decisionState.rule;
+        let finalRuleSha256 = decisionState.ruleSha256;
+        let finalReason = decisionState.reason;
+        const budgetExceeded = decisionState.budgetExceeded;
 
         const recheckMutation = async (
           expected: FileSnapshot | null,
@@ -1013,37 +769,14 @@ export async function wrapToolDefinition(
             params,
           );
         }
-        const output = resultText(result);
-        const shellOutput = structuredString(result, "output");
-        const effectiveOutput = shellOutput ?? output;
-        let artifact: ToolOutputArtifact | null = null;
-        const artifactThreshold = Math.max(
-          1,
-          options.artifactThresholdTokens ?? 2_000,
-        );
-        if (
-          options.artifactsDir !== undefined &&
-          estimateTextTokens(effectiveOutput) > artifactThreshold
-        ) {
-          artifact = await writeToolOutputArtifact({
-            artifactsDir: options.artifactsDir,
-            sessionId: options.sessionId,
-            output: effectiveOutput,
-            ...(options.now !== undefined ? { now: options.now } : {}),
+        const { effectiveOutput, artifact, boundedResult } =
+          await prepareToolOutput({
+            toolName: definition.name,
+            result,
+            command,
+            commandArgv,
+            options,
           });
-        }
-        const folded = isShellTool(definition.name)
-          ? foldTestRunnerOutput(effectiveOutput, {
-              command,
-              argv: commandArgv,
-              artifact,
-            })
-          : { text: effectiveOutput, foldedPassingLines: 0 };
-        const visibleOutput = boundedToolOutput(folded.text, {
-          maxTokens: Math.max(1, options.maxToolOutputTokens ?? 8_000),
-          artifact,
-          home: options.codepunkHome,
-        });
         const exitCode = isShellTool(definition.name)
           ? structuredNumber(result, "exit_code")
           : null;
@@ -1220,76 +953,17 @@ export async function wrapToolDefinition(
             await options.onMemorySearch?.(retrieval);
           }
         }
-        let finalResult =
-          artifact === null && folded.foldedPassingLines === 0
-            ? result
-            : resultWithBoundedOutput(result, visibleOutput);
-        if (
-          isMutation &&
-          target !== null &&
-          outcome === "completed" &&
-          after !== null &&
-          after.exists
-        ) {
-          const diagnostics = diagnoseFileContent(
-            target,
-            after.bytes.toString("utf8"),
-          );
-          if (diagnostics.length > 0) {
-            const summary = formatDiagnosticsSummary(label, diagnostics);
-            finalResult = {
-              ...finalResult,
-              content: [
-                ...(finalResult.content ?? []),
-                { type: "text", text: `\n${summary}` },
-              ],
-            };
-          }
-        } else if (
-          definition.name === "edit" &&
-          outcome !== "completed" &&
-          before !== null &&
-          before.exists
-        ) {
-          const beforeText = before.bytes.toString("utf8");
-          let searchText =
-            typeof params["oldText"] === "string"
-              ? params["oldText"]
-              : typeof params["old_string"] === "string"
-                ? params["old_string"]
-                : "";
-          if (searchText.length === 0) {
-            const edits = extractEditReplacements(params);
-            if (edits !== null && edits.length > 0) {
-              const resultText =
-                finalResult.content
-                  ?.map((block) => (block.type === "text" ? block.text : ""))
-                  .join("\n") ?? "";
-              const indexMatch = /edits\[(\d+)\]/u.exec(resultText);
-              const indexed =
-                indexMatch !== null ? edits[Number(indexMatch[1])] : undefined;
-              const missing =
-                indexed ??
-                edits.find((item) => !beforeText.includes(item.oldText)) ??
-                edits[0];
-              searchText = missing?.oldText ?? "";
-            }
-          }
-          const hints =
-            searchText.length > 0
-              ? formatEditAnchorHints(beforeText, searchText)
-              : null;
-          if (hints !== null) {
-            finalResult = {
-              ...finalResult,
-              content: [
-                ...(finalResult.content ?? []),
-                { type: "text", text: `\n${hints}` },
-              ],
-            };
-          }
-        }
-        return finalResult;
+        return annotateMutationResult({
+          toolName: definition.name,
+          isMutation,
+          target,
+          label,
+          outcome,
+          before,
+          after,
+          params,
+          result: boundedResult,
+        });
       } finally {
         releaseMutation?.();
       }
