@@ -473,7 +473,8 @@ async function main() {
       "utf8",
     );
     process.stdout.write(
-      `collected ${manifestFiles.length} files for codepunk-cli@${version} -> ${corpusRoot}\n`,
+      `collected ${manifestFiles.length} files for codepunk-cli@${version} -> ${corpusRoot}\n` +
+        `stage with: git add -f tests/fixtures/compat/${version}\n`,
     );
   } finally {
     await stub.close();

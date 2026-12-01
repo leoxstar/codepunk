@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
@@ -146,9 +147,31 @@ function compatCorpusEntries(manifest) {
   return entries;
 }
 
+function gitTrackedFiles(root, relativeDir) {
+  if (!existsSync(path.join(root, ".git"))) {
+    return null;
+  }
+  try {
+    const stdout = execFileSync("git", ["ls-files", "-z", "--", relativeDir], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return new Set(
+      stdout
+        .split("\0")
+        .filter((entry) => entry.length > 0)
+        .map((entry) => entry.replaceAll("\\", "/")),
+    );
+  } catch {
+    return null;
+  }
+}
+
 async function checkSingleCompatCorpus(root, corpusRelative, add) {
   const corpusRoot = path.join(root, corpusRelative);
   const manifestRelative = `${corpusRelative}/MANIFEST.json`;
+  const tracked = gitTrackedFiles(root, corpusRelative);
   let manifest;
   try {
     manifest = JSON.parse(
@@ -193,6 +216,14 @@ async function checkSingleCompatCorpus(root, corpusRelative, add) {
         "compat.corpus",
         `${corpusRelative}/${relativePath}`,
         `corpus digest ${actual} does not match the manifest digest ${digest}`,
+      );
+    }
+    const repoRelative = `${corpusRelative}/${relativePath}`;
+    if (tracked !== null && !tracked.has(repoRelative)) {
+      add(
+        "compat.corpus",
+        repoRelative,
+        `corpus file is not tracked by git (stage with: git add -f ${repoRelative})`,
       );
     }
   }
