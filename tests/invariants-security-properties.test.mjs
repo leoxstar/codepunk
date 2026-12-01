@@ -28,6 +28,15 @@ const { isPrivateHost, readBoundedResponse } = await importSource(
   "packages/core/src/shared/http-guard.ts",
 );
 const { globMatches } = await importSource("packages/core/src/shared/text.ts");
+const { srtProfile } = await importSource(
+  "packages/core/src/security/sandbox/profile.ts",
+);
+const { loadHeadlessPolicy, loadPolicyFiles } = await importSource(
+  "packages/core/src/security/policy/loader.ts",
+);
+const { readMcpConfig, writeMcpServer } = await importSource(
+  "packages/core/src/capabilities/mcp/config-store.ts",
+);
 
 const APPROVAL_RANK = { deny: 0, ask: 1, auto: 2, allow: 3 };
 const AUTONOMY_RANK = { "read-only": 0, ask: 1, scoped: 2 };
@@ -554,4 +563,302 @@ test("property: isPrivateHost, domainListDenies, and readBoundedResponse enforce
       assert.equal(result.truncated, rawBytes > maxBytes);
     },
   );
+});
+
+function makeProjectPaths(root, deliveryRoot, home, additionalRoots = []) {
+  const projectDir = path.join(home, "projects", "prop-test");
+  return {
+    cwd: deliveryRoot,
+    deliveryRoot,
+    additionalRoots,
+    projectId: "prop-test",
+    home,
+    projectConfigDir: path.join(deliveryRoot, ".codepunk"),
+    projectDir,
+    sessionsDir: path.join(projectDir, "sessions"),
+    evidenceDir: path.join(projectDir, "evidence"),
+    verdictsDir: path.join(projectDir, "verdicts"),
+    artifactsDir: path.join(projectDir, "artifacts"),
+    memoryDir: path.join(projectDir, "memory"),
+  };
+}
+
+test("property: srtProfile confines worker worktree .git/worktreeGitDir and non-worker workspace .codepunk", async () => {
+  await forAll(
+    { name: "srt-profile-confinement", seed: 0x60606, runs: 80 },
+    (rng) => {
+      const idx = rng.int(1, 999);
+      const isWorker = rng.bool();
+      const extraCount = rng.int(0, 2);
+      const workspaceDiffers = rng.bool();
+      const readOnly = rng.bool();
+      return { idx, isWorker, extraCount, workspaceDiffers, readOnly };
+    },
+    ({ idx, isWorker, extraCount, workspaceDiffers, readOnly }) => {
+      const base = `/tmp/codepunk-srt-prop-${idx}`;
+      const deliveryRoot = `${base}/repo`;
+      const workspaceRoot = workspaceDiffers ? `${base}/sub-ws` : deliveryRoot;
+      const codepunkHome = `${base}/home/.codepunk`;
+      const additionalRoots = Array.from(
+        { length: extraCount },
+        (_, i) => `${base}/extra-${i}`,
+      );
+
+      if (isWorker) {
+        const worktree = `${base}/workers/w1/worktree`;
+        const commonGitDir = `${deliveryRoot}/.git`;
+        const worktreeGitDir = `${commonGitDir}/worktrees/w1`;
+        const profile = srtProfile({
+          codepunkHome,
+          deliveryRoot,
+          workspaceRoot,
+          additionalRoots,
+          worker: {
+            parentRoot: deliveryRoot,
+            siblingRoot: `${base}/workers`,
+            runDir: `${base}/workers/w1`,
+            worktree,
+            worktreeGitDir,
+            commonGitDir,
+            installRoots: [`${base}/install`],
+          },
+        });
+        const denyWrite = new Set(profile.filesystem.denyWrite);
+        for (const required of [
+          path.join(worktree, ".git"),
+          path.join(worktree, ".codepunk"),
+          path.join(worktreeGitDir, "config"),
+          path.join(worktreeGitDir, "config.worktree"),
+          path.join(worktreeGitDir, "hooks"),
+          path.join(worktreeGitDir, "info"),
+          path.join(commonGitDir, "config"),
+          path.join(commonGitDir, "config.worktree"),
+          path.join(commonGitDir, "hooks"),
+          path.join(commonGitDir, "info"),
+        ]) {
+          assert.ok(
+            denyWrite.has(required),
+            `worker denyWrite missing ${required}`,
+          );
+        }
+        return;
+      }
+
+      const profile = srtProfile({
+        codepunkHome,
+        deliveryRoot,
+        workspaceRoot,
+        additionalRoots,
+        readOnly,
+      });
+      const denyRead = new Set(profile.filesystem.denyRead);
+      const denyWrite = new Set(profile.filesystem.denyWrite);
+      for (const cfgRoot of [deliveryRoot, workspaceRoot, ...additionalRoots]) {
+        const protectedCfg = path.join(cfgRoot, ".codepunk");
+        assert.ok(
+          denyRead.has(protectedCfg),
+          `non-worker denyRead missing ${protectedCfg}`,
+        );
+        assert.ok(
+          denyWrite.has(protectedCfg),
+          `non-worker denyWrite missing ${protectedCfg}`,
+        );
+      }
+      if (readOnly) {
+        assert.deepEqual(profile.filesystem.allowWrite, []);
+      }
+    },
+  );
+});
+
+test("property: loadPolicyFiles and loadHeadlessPolicy reject workspace/user write_set widening and symlink escapes", async () => {
+  await withTempDirectory("codepunk-prop-policy-", async (root) => {
+    const repo = path.join(root, "repo");
+    const home = path.join(root, "home");
+    const outside = path.join(root, "outside");
+    await fs.mkdir(path.join(repo, ".codepunk"), { recursive: true });
+    await fs.mkdir(path.join(repo, "src", "sub"), { recursive: true });
+    await fs.mkdir(home, { recursive: true });
+    await fs.mkdir(outside, { recursive: true });
+    await fs.symlink(outside, path.join(repo, "escape-link"));
+    await fs.symlink(repo, path.join(outside, "repo-link"));
+    const paths = makeProjectPaths(root, repo, home);
+
+    const escapingEntries = [
+      outside,
+      "../outside",
+      "escape-link",
+      "escape-link/nested",
+      "/etc",
+    ];
+    const safeEntries = ["src", "src/sub", path.join(repo, "src")];
+
+    await forAll(
+      { name: "policy-write-set-confinement", seed: 0x70707, runs: 60 },
+      (rng) => ({
+        hasUserFloor: rng.bool(),
+        isEscape: rng.bool(),
+        escapeEntry: rng.pick(escapingEntries),
+        safeEntry: rng.pick(safeEntries),
+      }),
+      async ({ hasUserFloor, isEscape, escapeEntry, safeEntry }) => {
+        const userPolicyPath = path.join(home, "policy.toml");
+        if (hasUserFloor) {
+          await fs.writeFile(
+            userPolicyPath,
+            `version = 1\nwrite_set = [${JSON.stringify(path.join(repo, "src"))}]\n`,
+          );
+        } else {
+          await fs.rm(userPolicyPath, { force: true });
+        }
+
+        const candidate = isEscape ? escapeEntry : safeEntry;
+        await fs.writeFile(
+          path.join(repo, ".codepunk", "policy.toml"),
+          `version = 1\nwrite_set = [${JSON.stringify(candidate)}]\n`,
+        );
+
+        if (isEscape) {
+          await assert.rejects(
+            () => loadPolicyFiles(paths, { projectTrusted: true }),
+            /write_set/u,
+            `expected policy write_set escape "${candidate}" (hasUserFloor=${hasUserFloor}) to be rejected`,
+          );
+        } else {
+          const loaded = await loadPolicyFiles(paths, { projectTrusted: true });
+          assert.deepEqual(loaded.writeSet, [candidate]);
+        }
+      },
+    );
+
+    // Headless policy symlink checks: policy path symlink pointing inside repo,
+    // plus allow.write and allow.commands.cwd escaping deliveryRoot via symlink.
+    const inRepoPolicy = path.join(repo, "in-repo-headless.toml");
+    await fs.writeFile(
+      inRepoPolicy,
+      'version = 1\n[allow]\ntools = ["read"]\n',
+    );
+    const symlinkToInRepo = path.join(outside, "link-to-repo-headless.toml");
+    await fs.symlink(inRepoPolicy, symlinkToInRepo);
+    await assert.rejects(
+      () => loadHeadlessPolicy(symlinkToInRepo, paths),
+      /outside the repository/u,
+    );
+
+    const writeEscapePolicy = path.join(outside, "write-escape.toml");
+    await fs.writeFile(
+      writeEscapePolicy,
+      'version = 1\n[allow]\ntools = ["write"]\nwrite = ["escape-link"]\n',
+    );
+    await assert.rejects(
+      () => loadHeadlessPolicy(writeEscapePolicy, paths),
+      /escapes the delivery root/u,
+    );
+
+    const cwdEscapePolicy = path.join(outside, "cwd-escape.toml");
+    await fs.writeFile(
+      cwdEscapePolicy,
+      [
+        "version = 1",
+        "[allow]",
+        'tools = ["exec"]',
+        "[[allow.commands]]",
+        'argv = ["/usr/bin/true"]',
+        `executable_sha256 = "sha256:${"a".repeat(64)}"`,
+        'cwd = "escape-link"',
+      ].join("\n"),
+    );
+    await assert.rejects(
+      () => loadHeadlessPolicy(cwdEscapePolicy, paths),
+      /escapes the delivery root/u,
+    );
+  });
+});
+
+test("property: readMcpConfig and writeMcpServer reject cwd symlink escapes, case-insensitive duplicate headers, bad env keys, and non-http OAuth URLs", async () => {
+  await withTempDirectory("codepunk-prop-mcp-", async (root) => {
+    const repo = path.join(root, "repo");
+    const home = path.join(root, "home");
+    const outside = path.join(root, "outside");
+    await fs.mkdir(path.join(repo, "sub"), { recursive: true });
+    await fs.mkdir(home, { recursive: true });
+    await fs.mkdir(outside, { recursive: true });
+    await fs.symlink(outside, path.join(repo, "escape-link"));
+    const paths = makeProjectPaths(root, repo, home);
+    const mcpPath = path.join(home, "mcp.toml");
+
+    const hostileCases = [
+      {
+        kind: "cwd-symlink",
+        toml: `[servers.demo]\ncommand = "/usr/bin/true"\ncwd = "escape-link"\n`,
+      },
+      {
+        kind: "cwd-symlink-nested",
+        toml: `[servers.demo]\ncommand = "/usr/bin/true"\ncwd = "escape-link/nested"\n`,
+      },
+      {
+        kind: "dup-header-case",
+        toml: `[servers.demo]\nurl = "https://mcp.example.com"\n[servers.demo.headers]\nAuthorization = "Bearer a"\nauthorization = "Bearer b"\n`,
+      },
+      {
+        kind: "dup-header-mixed",
+        toml: `[servers.demo]\nurl = "https://mcp.example.com"\n[servers.demo.headers]\nX-Api-Key = "one"\nx-api-key = "two"\n`,
+      },
+      {
+        kind: "bad-env-name",
+        toml: `[servers.demo]\ncommand = "/usr/bin/true"\n[servers.demo.env]\n"1BAD-NAME" = "x"\n`,
+      },
+      {
+        kind: "env-nul",
+        toml: `[servers.demo]\ncommand = "/usr/bin/true"\n[servers.demo.env]\nGOOD = "a\\u0000b"\n`,
+      },
+      {
+        kind: "oauth-callback-file",
+        toml: `[servers.demo]\nurl = "https://mcp.example.com"\n[servers.demo.oauth]\ncallbackUrl = "file:///etc/passwd"\n`,
+      },
+      {
+        kind: "oauth-callback-js",
+        toml: `[servers.demo]\nurl = "https://mcp.example.com"\n[servers.demo.oauth]\ncallbackUrl = "javascript:alert(1)"\n`,
+      },
+      {
+        kind: "oauth-meta-ftp",
+        toml: `[servers.demo]\nurl = "https://mcp.example.com"\n[servers.demo.oauth]\nauthServerMetadataUrl = "ftp://example.com/meta"\n`,
+      },
+    ];
+
+    await forAll(
+      { name: "mcp-config-hostile-rejection", seed: 0x80808, runs: 54 },
+      (rng) => rng.pick(hostileCases),
+      async ({ kind, toml }) => {
+        await fs.writeFile(mcpPath, toml);
+        await assert.rejects(
+          () => readMcpConfig(paths),
+          (err) => err && err.name === "McpError",
+          `expected hostile MCP config (${kind}) to throw McpError`,
+        );
+      },
+    );
+
+    // Clean up and verify writeMcpServer rejects symlink cwd & case-insensitive duplicate headers too
+    await fs.rm(mcpPath, { force: true });
+    await assert.rejects(
+      () =>
+        writeMcpServer(paths, {
+          name: "badcwd",
+          command: "/usr/bin/true",
+          cwd: "escape-link",
+        }),
+      (err) => err && err.name === "McpError" && err.code === "mcp.invalid_cwd",
+    );
+    await assert.rejects(
+      () =>
+        writeMcpServer(paths, {
+          name: "badhdr",
+          url: "https://mcp.example.com",
+          headers: { "X-Token": "1", "x-token": "2" },
+        }),
+      (err) =>
+        err && err.name === "McpError" && err.code === "mcp.invalid_config",
+    );
+  });
 });

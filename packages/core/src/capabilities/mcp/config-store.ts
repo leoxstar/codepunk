@@ -13,7 +13,11 @@ import {
   withClaimFileLock,
 } from "../../platform/file-lock.ts";
 import { atomicWriteFile } from "../../platform/fs.ts";
-import { isInsidePath, normalizeAbsolute } from "../../platform/path.ts";
+import {
+  isInsidePath,
+  normalizeAbsolute,
+  resolveRealPath,
+} from "../../platform/path.ts";
 import type { ProjectPaths } from "../../platform/paths.ts";
 import type { McpOAuthConfig } from "./auth.ts";
 
@@ -92,32 +96,13 @@ function stringArray(value: unknown, field: string): string[] {
   return [...value];
 }
 
-function envTable(value: unknown, field: string): Record<string, string> {
-  if (value === undefined) {
-    return {};
-  }
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new McpError("mcp.invalid_config", `${field} must be a table`);
-  }
-  const output: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== "string") {
-      throw new McpError(
-        "mcp.invalid_config",
-        `${field}.${key} must be a string`,
-      );
-    }
-    output[key] = entry;
-  }
-  return output;
-}
-
 function stringRecord(
   value: unknown,
   field: string,
   options: {
     name: RegExp;
     rejectCrLf: boolean;
+    caseInsensitiveUnique?: boolean;
   },
 ): Record<string, string> {
   if (value === undefined) {
@@ -127,6 +112,7 @@ function stringRecord(
     throw new McpError("mcp.invalid_config", `${field} must be a table`);
   }
   const output: Record<string, string> = {};
+  const seenLower = new Set<string>();
   for (const [key, entry] of Object.entries(value)) {
     if (typeof entry !== "string") {
       throw new McpError(
@@ -146,6 +132,16 @@ function stringRecord(
         `${field}.${key} cannot contain CR or LF`,
       );
     }
+    if (options.caseInsensitiveUnique === true) {
+      const lower = key.toLowerCase();
+      if (seenLower.has(lower)) {
+        throw new McpError(
+          "mcp.invalid_config",
+          `${field} contains duplicate header ${key}`,
+        );
+      }
+      seenLower.add(lower);
+    }
     output[key] = entry;
   }
   for (const key of Object.keys(output)) {
@@ -157,6 +153,26 @@ function stringRecord(
     }
   }
   return output;
+}
+
+function oauthHttpUrl(value: unknown, field: string): string | undefined {
+  const raw = oauthString(value, field, false);
+  if (raw === undefined) {
+    return undefined;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new McpError(
+      "mcp.invalid_config",
+      `${field} must be a valid http(s) URL`,
+    );
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new McpError("mcp.invalid_config", `${field} must use http or https`);
+  }
+  return raw;
 }
 
 const OAUTH_FIELDS = new Set([
@@ -224,10 +240,9 @@ function parseOAuthConfig(
     table["clientSecret"],
     `servers.${server}.oauth.clientSecret`,
   );
-  const callbackUrl = oauthString(
+  const callbackUrl = oauthHttpUrl(
     table["callbackUrl"],
     `servers.${server}.oauth.callbackUrl`,
-    false,
   );
   const scope = oauthString(table["scope"], `servers.${server}.oauth.scope`);
   const clientName = oauthString(
@@ -235,10 +250,9 @@ function parseOAuthConfig(
     `servers.${server}.oauth.clientName`,
     false,
   );
-  const authServerMetadataUrl = oauthString(
+  const authServerMetadataUrl = oauthHttpUrl(
     table["authServerMetadataUrl"],
     `servers.${server}.oauth.authServerMetadataUrl`,
-    false,
   );
   const callbackPort = table["callbackPort"];
   if (
@@ -330,7 +344,7 @@ function parseServers(root: TomlTable, paths: ProjectPaths): McpServerConfig[] {
       const headers = stringRecord(
         table["headers"],
         `servers.${name}.headers`,
-        { name: HEADER_NAME, rejectCrLf: true },
+        { name: HEADER_NAME, rejectCrLf: true, caseInsensitiveUnique: true },
       );
       const oauth = parseOAuthConfig(validated.config.oauth, name);
       if (
@@ -361,7 +375,10 @@ function parseServers(root: TomlTable, paths: ProjectPaths): McpServerConfig[] {
       );
     }
     const args = stringArray(table["args"], `servers.${name}.args`);
-    const env = envTable(table["env"], `servers.${name}.env`);
+    const env = stringRecord(table["env"], `servers.${name}.env`, {
+      name: ENV_NAME,
+      rejectCrLf: false,
+    });
     const requestedCwd =
       typeof table["cwd"] === "string"
         ? normalizeAbsolute(
@@ -370,7 +387,13 @@ function parseServers(root: TomlTable, paths: ProjectPaths): McpServerConfig[] {
               : path.resolve(paths.deliveryRoot, table["cwd"]),
           )
         : paths.deliveryRoot;
-    if (!isInsidePath(paths.deliveryRoot, requestedCwd)) {
+    if (
+      !isInsidePath(paths.deliveryRoot, requestedCwd) ||
+      !isInsidePath(
+        resolveRealPath(paths.deliveryRoot),
+        resolveRealPath(requestedCwd),
+      )
+    ) {
       throw new McpError(
         "mcp.invalid_config",
         `servers.${name}.cwd must stay inside the delivery root`,
@@ -649,6 +672,7 @@ function normalizeMcpServerInput(
     const headers = stringRecord(input.headers, "headers", {
       name: HEADER_NAME,
       rejectCrLf: true,
+      caseInsensitiveUnique: true,
     });
     return {
       name: input.name,
@@ -686,7 +710,13 @@ function normalizeMcpServerInput(
     cwdRaw === null
       ? paths.deliveryRoot
       : path.resolve(paths.deliveryRoot, cwdRaw);
-  if (!isInsidePath(paths.deliveryRoot, requestedCwd)) {
+  if (
+    !isInsidePath(paths.deliveryRoot, requestedCwd) ||
+    !isInsidePath(
+      resolveRealPath(paths.deliveryRoot),
+      resolveRealPath(requestedCwd),
+    )
+  ) {
     throw new McpError(
       "mcp.invalid_cwd",
       "cwd must stay inside the delivery root",

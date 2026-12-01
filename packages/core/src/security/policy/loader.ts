@@ -10,7 +10,11 @@ import {
 } from "./match.ts";
 import { sha256Text } from "../../platform/hash.ts";
 import type { ProjectPaths } from "../../platform/paths.ts";
-import { isInsidePath, normalizeAbsolute } from "../../platform/path.ts";
+import {
+  isInsidePath,
+  normalizeAbsolute,
+  resolveRealPath,
+} from "../../platform/path.ts";
 import { isShellLauncher } from "../../platform/shell.ts";
 import {
   assertProjectConfigFileSafe,
@@ -526,16 +530,19 @@ export async function loadPolicyFiles(
   }
   const userWriteSet = user?.writeSet ?? [];
   const projectWriteSet = project?.writeSet ?? [];
-  if (
-    user !== null &&
-    project !== null &&
-    userWriteSet.length > 0 &&
-    !writeSetCoveredBy(projectWriteSet, userWriteSet, paths.cwd)
-  ) {
-    throw new ConfigError(
-      "project policy write_set cannot widen the user write set",
-      "write_set",
-    );
+  if (project !== null && projectWriteSet.length > 0) {
+    const writeFloor =
+      userWriteSet.length > 0
+        ? userWriteSet
+        : [paths.deliveryRoot, ...(paths.additionalRoots ?? [])];
+    if (!writeSetCoveredBy(projectWriteSet, writeFloor, paths.cwd)) {
+      throw new ConfigError(
+        userWriteSet.length > 0
+          ? "project policy write_set cannot widen the user write set"
+          : "project policy write_set must stay inside the workspace",
+        "write_set",
+      );
+    }
   }
   const writeSet = projectWriteSet.length > 0 ? projectWriteSet : userWriteSet;
   const layers: PolicyLayerInput[] = [];
@@ -571,16 +578,22 @@ function writeSetCoveredBy(
   floor: readonly string[],
   cwd: string,
 ): boolean {
-  const floorPaths = floor.map((entry) =>
-    normalizeAbsolute(
+  const floorPaths = floor.map((entry) => {
+    const lexical = normalizeAbsolute(
       path.isAbsolute(entry) ? entry : path.resolve(cwd, entry),
-    ),
-  );
+    );
+    return { lexical, real: resolveRealPath(lexical) };
+  });
   return candidate.every((entry) => {
     const target = normalizeAbsolute(
       path.isAbsolute(entry) ? entry : path.resolve(cwd, entry),
     );
-    return floorPaths.some((floorPath) => isInsidePath(floorPath, target));
+    const realTarget = resolveRealPath(target);
+    return floorPaths.some(
+      (floorPath) =>
+        isInsidePath(floorPath.lexical, target) &&
+        isInsidePath(floorPath.real, realTarget),
+    );
   });
 }
 
@@ -599,7 +612,13 @@ export async function loadHeadlessPolicy(
   paths: ProjectPaths,
 ): Promise<HeadlessPolicy> {
   const absolutePath = normalizeAbsolute(filePath);
-  if (isInsidePath(paths.deliveryRoot, absolutePath)) {
+  if (
+    isInsidePath(paths.deliveryRoot, absolutePath) ||
+    isInsidePath(
+      resolveRealPath(paths.deliveryRoot),
+      resolveRealPath(absolutePath),
+    )
+  ) {
     throw new ConfigError(
       "headless policy must be outside the repository",
       "headless-policy",
@@ -638,11 +657,15 @@ export async function loadHeadlessPolicy(
       throw new ConfigError(`headless policy tool ${tool} is not supported`);
     }
   }
+  const realDeliveryRoot = resolveRealPath(paths.deliveryRoot);
   const write = stringArray(allow["write"] ?? [], "allow.write").map((entry) =>
     normalizeAbsolute(path.resolve(paths.cwd, entry)),
   );
   for (const entry of write) {
-    if (!isInsidePath(paths.deliveryRoot, entry)) {
+    if (
+      !isInsidePath(paths.deliveryRoot, entry) ||
+      !isInsidePath(realDeliveryRoot, resolveRealPath(entry))
+    ) {
       throw new ConfigError("headless write path escapes the delivery root");
     }
   }
@@ -680,7 +703,10 @@ export async function loadHeadlessPolicy(
       throw new ConfigError("headless command cwd must be a string");
     }
     const cwd = normalizeAbsolute(path.resolve(paths.cwd, cwdValue));
-    if (!isInsidePath(paths.deliveryRoot, cwd)) {
+    if (
+      !isInsidePath(paths.deliveryRoot, cwd) ||
+      !isInsidePath(realDeliveryRoot, resolveRealPath(cwd))
+    ) {
       throw new ConfigError("headless command cwd escapes the delivery root");
     }
     commands.push({

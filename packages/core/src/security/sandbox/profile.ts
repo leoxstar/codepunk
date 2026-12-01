@@ -95,6 +95,8 @@ export function srtProfile(input: SrtProfileInput): SandboxRuntimeConfig {
   );
   if (input.worker !== undefined) {
     const worker = input.worker;
+    const worktree = normalizeAbsolute(worker.worktree);
+    const worktreeGitDir = normalizeAbsolute(worker.worktreeGitDir);
     const commonGitDir = normalizeAbsolute(worker.commonGitDir);
     return {
       network: {
@@ -113,32 +115,40 @@ export function srtProfile(input: SrtProfileInput): SandboxRuntimeConfig {
           ),
         ],
         allowRead: [
-          normalizeAbsolute(worker.worktree),
+          worktree,
           normalizeAbsolute(worker.runDir),
           path.join(commonGitDir, "objects"),
           path.join(commonGitDir, "config"),
           path.join(commonGitDir, "HEAD"),
           path.join(commonGitDir, "refs"),
-          normalizeAbsolute(worker.worktreeGitDir),
+          worktreeGitDir,
         ],
         allowWrite: [
-          normalizeAbsolute(worker.worktree),
+          worktree,
           normalizeAbsolute(worker.runDir),
           path.join(commonGitDir, "objects"),
-          normalizeAbsolute(worker.worktreeGitDir),
+          worktreeGitDir,
         ],
         denyWrite: [
-          ...PI_INSTRUCTION_FILE_NAMES.map((name) =>
-            path.join(normalizeAbsolute(worker.worktree), name),
-          ),
-          path.join(normalizeAbsolute(worker.worktree), ".codepunk"),
-          path.join(commonGitDir, "hooks"),
-          path.join(commonGitDir, "config"),
-          path.join(commonGitDir, "info"),
-          path.join(commonGitDir, "packed-refs"),
-          path.join(commonGitDir, "refs"),
-          path.join(commonGitDir, "objects", "info"),
-          path.join(commonGitDir, "objects", "pack"),
+          ...new Set([
+            ...PI_INSTRUCTION_FILE_NAMES.map((name) =>
+              path.join(worktree, name),
+            ),
+            path.join(worktree, ".codepunk"),
+            path.join(worktree, ".git"),
+            path.join(worktreeGitDir, "config"),
+            path.join(worktreeGitDir, "config.worktree"),
+            path.join(worktreeGitDir, "hooks"),
+            path.join(worktreeGitDir, "info"),
+            path.join(commonGitDir, "hooks"),
+            path.join(commonGitDir, "config"),
+            path.join(commonGitDir, "config.worktree"),
+            path.join(commonGitDir, "info"),
+            path.join(commonGitDir, "packed-refs"),
+            path.join(commonGitDir, "refs"),
+            path.join(commonGitDir, "objects", "info"),
+            path.join(commonGitDir, "objects", "pack"),
+          ]),
         ],
       },
     };
@@ -149,8 +159,10 @@ export function srtProfile(input: SrtProfileInput): SandboxRuntimeConfig {
   );
   const allRoots = [workspaceRoot, ...additionalRoots];
   const protectedConfigDirs = [
-    projectConfig,
-    ...additionalRoots.map((root) => path.join(root, ".codepunk")),
+    ...new Set([
+      projectConfig,
+      ...allRoots.map((root) => path.join(root, ".codepunk")),
+    ]),
   ];
   const protectedGitPaths = [
     ...new Set(allRoots.flatMap((root) => protectedGitPathsForRoot(root))),
