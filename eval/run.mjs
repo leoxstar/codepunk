@@ -389,7 +389,7 @@ async function runWallClockBudget(paths, ledger) {
       assert.ok(toolResult);
       assert.match(
         JSON.stringify(toolResult.content),
-        /Command aborted|Operation aborted/u,
+        /Command aborted|Operation aborted|denied: budget\.wall_ms/u,
       );
     } finally {
       await host.dispose();

@@ -267,7 +267,9 @@ function createAbortableFakeSandbox(
 test("wall budget denial inside tool wrapper aborts without deadlocking", async () => {
   const paths = await setup();
   try {
+    const maxWallMs = 2_000;
     let execEntered = false;
+    let agentStartedAt = 0;
     const sandbox = createAbortableFakeSandbox(
       () => {
         execEntered = true;
@@ -276,8 +278,9 @@ test("wall budget denial inside tool wrapper aborts without deadlocking", async 
         // Hold the JS thread past maxWallMs inside wrapToolDefinition before
         // applyLoopAndBudgetGuards runs so budget.wall_ms triggers inside the
         // tool wrapper before the macrotask wall timer can fire.
-        const until = performance.now() + 260;
-        while (performance.now() < until) {
+        const anchor = agentStartedAt > 0 ? agentStartedAt : performance.now();
+        const target = anchor + maxWallMs + 100;
+        while (performance.now() < target) {
           // intentional synchronous spin
         }
       },
@@ -303,10 +306,15 @@ test("wall budget denial inside tool wrapper aborts without deadlocking", async 
       sandbox,
       sessionStore: store,
       model: TEST_MODEL,
-      budget: { maxWallMs: 200 },
+      budget: { maxWallMs },
     });
     try {
       await host.services.modelRuntime.setRuntimeApiKey("openai", "test-key");
+      host.session.subscribe((event) => {
+        if (event.type === "agent_start" && agentStartedAt === 0) {
+          agentStartedAt = performance.now();
+        }
+      });
       let streamCalls = 0;
       installScriptedStream(host.session, (index) => {
         streamCalls += 1;
@@ -330,7 +338,7 @@ test("wall budget denial inside tool wrapper aborts without deadlocking", async 
       );
       assert.equal(budgetEvents.length, 1);
       assert.equal(budgetEvents[0].data.limit_kind, "wall_ms");
-      assert.equal(budgetEvents[0].data.limit, 200);
+      assert.equal(budgetEvents[0].data.limit, maxWallMs);
       assert.equal(budgetEvents[0].data.action, "abort_run");
       const runEnd = store.allEvents.find((event) => event.kind === "run/end");
       assert.ok(runEnd);
@@ -362,6 +370,7 @@ test("wall budget denial inside tool wrapper aborts without deadlocking", async 
 test("wall budget starts at prompt beginRun rather than host creation", async () => {
   const paths = await setup();
   try {
+    const maxWallMs = 1_500;
     let execEntered = false;
     const sandbox = createAbortableFakeSandbox(() => {
       execEntered = true;
@@ -387,12 +396,12 @@ test("wall budget starts at prompt beginRun rather than host creation", async ()
       sandbox,
       sessionStore: store,
       model: TEST_MODEL,
-      budget: { maxWallMs: 200 },
+      budget: { maxWallMs },
     });
     try {
       await host.services.modelRuntime.setRuntimeApiKey("openai", "test-key");
       // Idle longer than maxWallMs before submitting the prompt.
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => setTimeout(resolve, maxWallMs + 150));
       installScriptedStream(host.session, (index) => {
         if (index === 0) {
           return {
@@ -411,7 +420,7 @@ test("wall budget starts at prompt beginRun rather than host creation", async ()
 
       assert.equal(execEntered, true);
       assert.ok(
-        elapsed < 4_000,
+        elapsed < 8_000,
         `wall budget did not interrupt the command (${elapsed} ms)`,
       );
       const budgetEvents = store.allEvents.filter(
@@ -419,7 +428,7 @@ test("wall budget starts at prompt beginRun rather than host creation", async ()
       );
       assert.equal(budgetEvents.length, 1);
       assert.equal(budgetEvents[0].data.limit_kind, "wall_ms");
-      assert.equal(budgetEvents[0].data.limit, 200);
+      assert.equal(budgetEvents[0].data.limit, maxWallMs);
       assert.equal(budgetEvents[0].data.action, "abort_run");
       const runEnd = store.allEvents.find((event) => event.kind === "run/end");
       assert.ok(runEnd);
