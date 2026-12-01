@@ -12,7 +12,9 @@ import {
 
 const protocol = await importProtocol();
 const core = await importCore();
-const hooks = await importSource("packages/core/src/capabilities/hooks.ts");
+const hooks = await importSource(
+  "packages/core/src/capabilities/hooks/hooks.ts",
+);
 
 function hash(bytes) {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;

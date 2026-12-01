@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { THINKING_LEVELS } from "codepunk-protocol";
 import {
   writeUserThinkingSelection,
   writeUserTuiPreferences,
@@ -12,17 +13,7 @@ import { cycleWorkMode } from "../format/mode-cycle.ts";
 import type { TuiState } from "../state.ts";
 import { showPermissionsMenu } from "./permission-actions.ts";
 
-const THINKING_LEVELS = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-] as const;
-
-async function chooseThemeSetting(
+export async function chooseThemeSetting(
   state: TuiState,
   context: ExtensionContext,
 ): Promise<void> {

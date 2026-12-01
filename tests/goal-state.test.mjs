@@ -7,7 +7,9 @@ import { importCore, importSource } from "./support/core.mjs";
 import { installScriptedStream, TEST_MODEL } from "./support/pi-model.mjs";
 
 const core = await importCore();
-const goalModule = await importSource("packages/core/src/session/goal.ts");
+const goalModule = await importSource(
+  "packages/core/src/state/session/goal.ts",
+);
 
 async function withTempDirectory(callback) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "codepunk-goal-"));

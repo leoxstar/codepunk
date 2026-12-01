@@ -4,8 +4,6 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { permissionProfileFor } from "codepunk-core";
 import { openInteractiveHelp } from "../chrome/help-action.ts";
-import { setupChrome } from "../chrome/setup.ts";
-import { applyTuiTheme, availableThemeChoices } from "../chrome/theme.ts";
 import {
   createCommandPalette,
   type CommandPaletteItem,
@@ -33,7 +31,7 @@ import { openMemoryBrowserLoop } from "./permissions.ts";
 import { openDiffOverlay, openStatusOverlay } from "./project.ts";
 import { openRewindPicker } from "./rewind.ts";
 import { resumeSession, startNewSession } from "./session.ts";
-import { showInteractiveSettingsMenu } from "./settings.ts";
+import { chooseThemeSetting, showInteractiveSettingsMenu } from "./settings.ts";
 import { showTaskCenter } from "./tasks.ts";
 import { configureTrust } from "./trust-actions.ts";
 
@@ -267,39 +265,6 @@ export function buildPaletteItems(state: TuiState): CommandPaletteItem[] {
   ];
 }
 
-async function switchThemeInteractive(
-  state: TuiState,
-  context: ExtensionContext,
-): Promise<void> {
-  const runtime = state.runtime;
-  if (runtime === null) {
-    return;
-  }
-  const choices = availableThemeChoices(context);
-  const labels = choices.map(
-    (choice) =>
-      `${choice.id === runtime.config.tui.theme ? "\u2713" : " "} ${choice.label}`,
-  );
-  const picked = await context.ui.select("TUI theme", labels);
-  if (picked === undefined) {
-    return;
-  }
-  const chosen = choices[labels.indexOf(picked)];
-  if (chosen === undefined) {
-    return;
-  }
-  const applied = await applyTuiTheme(runtime, context, chosen.id);
-  if (applied.ok) {
-    setupChrome(state, context);
-    context.ui.notify(`Theme saved as ${chosen.id}.`, "info");
-  } else {
-    context.ui.notify(
-      `Theme switch failed: ${applied.error ?? chosen.id}`,
-      "warning",
-    );
-  }
-}
-
 export async function openCommandPalette(
   state: TuiState,
   context: ExtensionContext,
@@ -348,7 +313,7 @@ export async function openCommandPalette(
       await configureTrust(state, context, "");
       return;
     case "config:theme":
-      await switchThemeInteractive(state, context);
+      await chooseThemeSetting(state, context);
       return;
     case "config:settings":
       await showInteractiveSettingsMenu(state, context, "");

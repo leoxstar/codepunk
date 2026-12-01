@@ -17,7 +17,7 @@ const { prepareCliWorktree, validateWorktreeName } = await importSource(
   "packages/cli/src/run/worktree.ts",
 );
 const { normalizeAcpPrompt } = await importSource(
-  "packages/core/src/daemon/acp.ts",
+  "packages/core/src/runtime/daemon/acp.ts",
 );
 
 function lease(sessionId, runId) {

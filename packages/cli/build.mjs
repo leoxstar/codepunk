@@ -90,14 +90,7 @@ async function main() {
 
   await esbuild.build({
     entryPoints: [
-      path.join(
-        REPO_ROOT,
-        "packages",
-        "core",
-        "src",
-        "plugin",
-        "host-child.ts",
-      ),
+      path.join(REPO_ROOT, "packages", "core", "src", "plugin-host.ts"),
     ],
     bundle: true,
     platform: "node",

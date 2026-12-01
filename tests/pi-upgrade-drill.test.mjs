@@ -18,6 +18,9 @@ const REPO_ROOT = path.resolve(TESTS_DIR, "..");
 const CORE_URL = pathToFileURL(
   path.join(REPO_ROOT, "packages", "core", "dist", "index.js"),
 ).href;
+const CORE_TESTING_URL = pathToFileURL(
+  path.join(REPO_ROOT, "packages", "core", "dist", "testing.js"),
+).href;
 const PI_URL = pathToFileURL(
   path.join(
     REPO_ROOT,
@@ -77,7 +80,10 @@ const root = process.argv[2];
 const mode = process.env["HARNESS_MODE"];
 const sessionId = process.env["HARNESS_SESSION_ID"];
 const modelBaseUrl = process.env["HARNESS_MODEL_URL"];
-const core = await import(process.env["HARNESS_CORE_URL"]);
+const core = {
+  ...(await import(process.env["HARNESS_CORE_TESTING_URL"])),
+  ...(await import(process.env["HARNESS_CORE_URL"])),
+};
 const pi = await import(process.env["HARNESS_PI_URL"]);
 
 const project = path.join(root, "project");
@@ -285,6 +291,7 @@ function startHarness(root, mode, modelBaseUrl, sessionId) {
           HARNESS_SESSION_ID: sessionId,
           HARNESS_MODEL_URL: modelBaseUrl,
           HARNESS_CORE_URL: CORE_URL,
+          HARNESS_CORE_TESTING_URL: CORE_TESTING_URL,
           HARNESS_PI_URL: PI_URL,
           PTY_RUN_PID_FILE: pidFile,
           ...(mode === "r9" ? { PTY_RUN_ROWS: "120" } : {}),

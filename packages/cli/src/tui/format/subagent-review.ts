@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import {
   discardWorktree,
+  extractContentText,
   findDeliveryRoot,
   projectPaths,
   signRun,
@@ -16,25 +17,7 @@ import {
 } from "./subagent-common.ts";
 
 export function transcriptContentText(value: unknown): string {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (!Array.isArray(value)) {
-    return "";
-  }
-  return value
-    .map((part) => {
-      if (
-        part !== null &&
-        typeof part === "object" &&
-        "text" in part &&
-        typeof part.text === "string"
-      ) {
-        return part.text;
-      }
-      return "";
-    })
-    .join("");
+  return extractContentText(value);
 }
 
 export function transcriptToolCalls(value: unknown): string[] {

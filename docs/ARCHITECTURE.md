@@ -2,8 +2,8 @@
 
 ## Scope
 
-This document records package ownership, dependency direction, public entry
-points, runtime ownership, and excluded surfaces.
+This document records package ownership, dependency direction, core internal
+layers, public entry points, runtime ownership, and excluded surfaces.
 
 ## Package graph
 
@@ -18,42 +18,67 @@ packages/protocol
   imports -> no Codepunk package
 ```
 
-The formal direction is `protocol <- core <- cli`. A package may use its
-declared public entry point only. Relative paths that escape a package root and
-subpath imports into another package are rejected.
+The formal direction is `protocol <- core <- cli`. Relative paths that escape a
+package root and unapproved subpath imports into another package are rejected.
+
+## Core internal layers
+
+`packages/core/src/` is physically organized into 7 layered top-level
+directories enforced by `scripts/check-repo.mjs` (`core.layer` and `core.cycle`
+Tarjan SCC checks):
+
+```text
+L0  platform/       OS/FS/path/hash/file-lock/shell primitives (fan-out 0)
+L1  shared/         Pure domain helpers & audited npm wrappers (TOML, glob, SSRF, redact)
+L2  foundation/     Core state & contracts (compat, config, trust, evidence, artifacts, network)
+L3  security/       Policy, autonomy, sandbox, approval, permissions, verdict
+    state/          Sessions, checkpoints, retention, model, context, memory
+    capabilities/   Tools, search, webfetch, websearch, diagnostics, mcp, skills, agents, hooks, product, work
+L4  runtime/        Engine orchestration, adapters, wrap, delivery, workers, background, daemon, ops, plugin, reviewer
+```
+
+Every internal import must satisfy `dstLayer <= srcLayer`, and zero circular
+dependencies (Tarjan SCCs) are permitted across core submodules.
 
 ## Ownership
 
 | Package             | Owns                                                                                                             | Must not own                                                     |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `codepunk-protocol` | Boundary schemas, record shapes, daemon envelopes, version constants                                             | Engine behavior, terminal behavior, host adapters                |
+| `codepunk-protocol` | Boundary schemas, shared enums, record shapes, daemon/ACP envelopes, version constants                           | Engine behavior, terminal behavior, host adapters                |
 | `codepunk-core`     | Runtime, policy boundary, approvals, sandbox, tools, evidence, sessions, delivery, workers, daemon server/client | Terminal rendering, command-line parsing, product surface policy |
 | `codepunk-cli`      | TUI, print/JSON output, daemon/view surfaces, approvals channel, arguments, exit codes                           | Policy decisions, direct tool execution, hidden business rules   |
 
 ## Public entry points
 
-Each package declares a single `.` export with an ESM import and TypeScript
-declaration target under `dist/`. The repository gate rejects wildcard or deep
-subpath exports. The public entry points expose the supported product behavior;
-internal modules are not importable across package boundaries.
+- `codepunk-protocol` and `codepunk-cli` declare a single `.` export with ESM
+  and TypeScript declaration targets under `dist/`.
+- `codepunk-core` (`private: true`) declares `.` (the CLI product facade) plus
+  two gate-enforced internal subpaths: `./testing` (allowed only in `tests/` and
+  `eval/`) and `./plugin-host` (allowed only for the isolated plugin child
+  bundle in `packages/cli/build.mjs`). Wildcard and deep arbitrary subpaths
+  remain rejected.
 
 ## Dependency policy
 
 The reviewed runtime set is:
 
-| Dependency                        | Exact version | Owner     | License    |
-| --------------------------------- | ------------- | --------- | ---------- |
-| `@earendil-works/pi-ai`           | `1.6.0`       | core      | MIT        |
-| `@earendil-works/pi-coding-agent` | `1.6.0`       | core, cli | MIT        |
-| `@earendil-works/pi-mcp`          | `1.6.0`       | core      | MIT        |
-| `@earendil-works/pi-tui`          | `1.6.0`       | cli       | MIT        |
-| `@anthropic-ai/sandbox-runtime`   | `0.0.82`      | core      | Apache-2.0 |
-| `typebox`                         | `1.3.27`      | protocol  | MIT        |
+| Dependency                        | Exact version | Owner     | License      |
+| --------------------------------- | ------------- | --------- | ------------ |
+| `@earendil-works/pi-ai`           | `1.6.0`       | core      | MIT          |
+| `@earendil-works/pi-coding-agent` | `1.6.0`       | core, cli | MIT          |
+| `@earendil-works/pi-mcp`          | `1.6.0`       | core      | MIT          |
+| `@earendil-works/pi-tui`          | `1.6.0`       | cli       | MIT          |
+| `@anthropic-ai/sandbox-runtime`   | `0.0.82`      | core      | Apache-2.0   |
+| `entities`                        | `9.0.0`       | core      | BSD-2-Clause |
+| `ipaddr.js`                       | `2.5.0`       | core      | MIT          |
+| `minimatch`                       | `11.0.3`      | core      | BlueOak-1.0  |
+| `smol-toml`                       | `1.9.1`       | core      | BSD-3-Clause |
+| `typebox`                         | `1.3.27`      | protocol  | MIT          |
 
 Internal workspace dependencies use the exact version declared in the root
 `package.json`, and all three packages carry that same version. Any external
-runtime dependency outside this table requires an ADR and a matching checker
-update.
+runtime dependency outside this table requires explicit review and a matching
+checker update.
 
 ## Runtime data boundary
 
@@ -77,11 +102,9 @@ commit policy requires explicit review before implementation.
 
 ## Daemon protocol
 
-The in-process v1 surface remains the execution path. A local daemon adds a
-second observation surface plus one metadata write. `packages/protocol` owns
-the envelopes, payload schemas, limits, and version; `packages/core` owns the
-Unix-socket server and client; `packages/cli` exposes the `daemon` and `view`
-surfaces. The wire surface accepts `daemon/hello`, `session/list`,
-`session/read`, and `session/pin`; `session/pin` is the only method that mutates
-stored state, and file writes, approvals, sign-off, append, and work methods
-remain absent. Details are in [`PROTOCOL.md`](PROTOCOL.md).
+The in-process surface remains the primary execution path. A local daemon adds
+observation, control, and ACP JSON-RPC surfaces over Unix domain sockets.
+`packages/protocol` owns the envelopes, payload schemas, scopes, limits, and
+version; `packages/core` owns the server, client, control stream, and ACP
+bridge; `packages/cli` exposes the `daemon`, `view`, and `acp` surfaces. Details
+are in [`PROTOCOL.md`](PROTOCOL.md).

@@ -102,11 +102,15 @@ export const REVIEWED_CATALOG = {
   "@eslint/js": "10.0.1",
   "@types/node": "22.19.1",
   "@typescript/native": "npm:typescript@7.0.2",
+  entities: "9.0.0",
   esbuild: "0.25.11",
   eslint: "10.15.0",
   "eslint-plugin-import-x": "4.18.1",
+  "ipaddr.js": "2.5.0",
+  minimatch: "11.0.3",
   "node-pty": "1.1.0",
   prettier: "3.10.1",
+  "smol-toml": "1.9.1",
   typebox: "1.3.27",
   typescript: "npm:@typescript/typescript6@6.0.2",
   "typescript-eslint": "8.74.0",
@@ -128,6 +132,7 @@ export const PACKAGE_SPECS = [
     name: "codepunk-core",
     layer: 1,
     publishable: false,
+    allowedExports: [".", "./testing", "./plugin-host"],
     buildScript: "tsc -b",
     typecheckPaths: {
       "codepunk-protocol": ["../protocol/src/index.ts"],
@@ -137,6 +142,10 @@ export const PACKAGE_SPECS = [
       "@earendil-works/pi-ai",
       "@earendil-works/pi-coding-agent",
       "@earendil-works/pi-mcp",
+      "entities",
+      "ipaddr.js",
+      "minimatch",
+      "smol-toml",
     ],
     internal: ["codepunk-protocol"],
   },
@@ -149,7 +158,7 @@ export const PACKAGE_SPECS = [
     bundledExtras: [
       {
         output: "dist/host-child.js",
-        source: "packages/core/src/plugin/host-child.ts",
+        source: "packages/core/src/plugin-host.ts",
       },
     ],
     typecheckPaths: {
@@ -195,7 +204,7 @@ export const REVIEWED_INSTALL_SCRIPTS = new Map([
 
 export const REVIEWED_COMPUTED_IMPORTS = new Map([
   [
-    "packages/core/src/plugin/host-child.ts",
+    "packages/core/src/runtime/plugin/host-child.ts",
     {
       argument: /^entryUrl$/u,
       anchors: [
@@ -208,7 +217,7 @@ export const REVIEWED_COMPUTED_IMPORTS = new Map([
     },
   ],
   [
-    "packages/core/dist/plugin/host-child.js",
+    "packages/core/dist/runtime/plugin/host-child.js",
     {
       argument: /^(?:__rewriteRelativeImportExtension\()?entryUrl\)?$/u,
       anchors: [
@@ -251,12 +260,7 @@ export const REVIEWED_COMPUTED_IMPORTS = new Map([
 export const CLI_SOURCE_FILE_LIMIT = 600;
 export const CLI_FUNCTION_LIMIT = 150;
 export const CORE_SOURCE_FILE_LIMIT = 1500;
-export const CLI_SIZE_EXEMPTIONS = new Map([
-  [
-    "packages/cli/src/subagent-transcript.ts",
-    "spec 0014 §2.1 keeps the standalone transcript browser in place; splitting it belongs to the TUI renderer spec",
-  ],
-]);
+export const CLI_SIZE_EXEMPTIONS = new Map();
 
 export const EXPECTED_CI_RUNNERS = ["macos-15", "windows-latest"];
 

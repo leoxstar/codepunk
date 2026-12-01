@@ -1,23 +1,9 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import { readWorkState, type CodepunkRuntime } from "codepunk-core";
-import type { PanelColor, PanelTheme } from "../components/frame.ts";
+import type { PanelTheme } from "../components/frame.ts";
 import type { TuiState } from "../state.ts";
-import { formatContextBar, resolveLiveTheme } from "./statusline.ts";
-
-function paint(
-  theme: PanelTheme | undefined,
-  color: PanelColor,
-  text: string,
-  bold = false,
-): string {
-  const live = resolveLiveTheme(theme);
-  if (live === undefined) {
-    return text;
-  }
-  const styled = live.fg(color, text);
-  return bold ? live.bold(styled) : styled;
-}
+import { formatContextBar, paint } from "./statusline.ts";
 
 function progressBar(done: number, total: number, theme?: PanelTheme): string {
   const percent = total > 0 ? Math.round((done / total) * 100) : 0;

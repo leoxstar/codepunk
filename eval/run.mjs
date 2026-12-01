@@ -17,7 +17,7 @@ const EVAL_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const core = await importCore();
 const protocol = await importSource("packages/protocol/src/index.ts");
 const { NetworkGuard } = await importSource(
-  "packages/core/src/network/index.ts",
+  "packages/core/src/foundation/network/index.ts",
 );
 
 function fail(message) {

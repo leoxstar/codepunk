@@ -1,13 +1,16 @@
 import {
+  AUTONOMY_PROFILES,
+  FILESYSTEM_MODES,
+  SANDBOX_MODES,
+} from "codepunk-protocol";
+import {
   APPROVAL_MODE_NAMES,
   PERMISSION_PROFILE_NAMES,
   permissionProfileFor,
   type CodepunkRuntime,
 } from "codepunk-core";
 
-export const AUTONOMY_PROFILES = ["read-only", "ask", "scoped"] as const;
-export const SANDBOX_MODES = ["required", "uncovered"] as const;
-export const FILESYSTEM_MODES = ["workspace", "full"] as const;
+export { AUTONOMY_PROFILES, FILESYSTEM_MODES, SANDBOX_MODES };
 
 export function permissionUsage(): string {
   return [

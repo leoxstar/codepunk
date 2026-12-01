@@ -292,6 +292,204 @@ export async function checkCoreSize(root, files, add) {
   }
 }
 
+export const CORE_LAYER_RANKS = new Map([
+  ["platform", 0],
+  ["shared", 1],
+  ["foundation", 2],
+  ["security", 3],
+  ["state", 3],
+  ["capabilities", 3],
+  ["runtime", 4],
+]);
+
+function coreModuleKey(coreRelativePath) {
+  const parts = coreRelativePath.split("/");
+  if (parts.length <= 1) {
+    return null;
+  }
+  const top = parts[0];
+  if (top === "platform" || top === "shared") {
+    return { layer: top, moduleKey: top };
+  }
+  if (parts.length >= 3) {
+    return { layer: top, moduleKey: `${top}/${parts[1]}` };
+  }
+  return { layer: top, moduleKey: top };
+}
+
+function findTarjanSccs(edges) {
+  let index = 0;
+  const indices = new Map();
+  const lowlink = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const sccs = [];
+
+  const visit = (node) => {
+    indices.set(node, index);
+    lowlink.set(node, index);
+    index += 1;
+    stack.push(node);
+    onStack.add(node);
+
+    for (const next of [...(edges.get(node) ?? [])].sort()) {
+      if (!indices.has(next)) {
+        visit(next);
+        lowlink.set(node, Math.min(lowlink.get(node), lowlink.get(next)));
+      } else if (onStack.has(next)) {
+        lowlink.set(node, Math.min(lowlink.get(node), indices.get(next)));
+      }
+    }
+
+    if (lowlink.get(node) === indices.get(node)) {
+      const component = [];
+      for (;;) {
+        const member = stack.pop();
+        onStack.delete(member);
+        component.push(member);
+        if (member === node) {
+          break;
+        }
+      }
+      if (component.length > 1) {
+        sccs.push(component.sort());
+      }
+    }
+  };
+
+  for (const node of [...edges.keys()].sort()) {
+    if (!indices.has(node)) {
+      visit(node);
+    }
+  }
+  return sccs;
+}
+
+export async function checkCoreLayerDag(root, files, add) {
+  const coreRootRel = "packages/core/src";
+  const coreRootAbs = path.join(root, coreRootRel);
+  const coreFiles = sourceFilesForPackage(files, coreRootRel);
+  const edges = new Map();
+
+  for (const relativePath of coreFiles) {
+    const coreRel = relativePath.slice(`${coreRootRel}/`.length);
+    const srcInfo = coreModuleKey(coreRel);
+    if (srcInfo === null) {
+      continue;
+    }
+    const srcRank = CORE_LAYER_RANKS.get(srcInfo.layer);
+    if (srcRank === undefined) {
+      add(
+        "core.layer",
+        relativePath,
+        `unknown core layer directory "${srcInfo.layer}"; expected one of ${[...CORE_LAYER_RANKS.keys()].join(", ")}`,
+      );
+      continue;
+    }
+    if (!edges.has(srcInfo.moduleKey)) {
+      edges.set(srcInfo.moduleKey, new Set());
+    }
+
+    const content = await readFile(path.join(root, relativePath), "utf8");
+    const ranges = nonCodeRanges(content);
+    for (const specifier of extractImportSpecifiers(content, ranges)) {
+      if (!specifier.startsWith(".")) {
+        continue;
+      }
+      const resolved = path.resolve(
+        path.dirname(path.join(root, relativePath)),
+        specifier,
+      );
+      if (!isInside(coreRootAbs, resolved)) {
+        continue;
+      }
+      const targetCoreRel = path
+        .relative(coreRootAbs, resolved)
+        .split(path.sep)
+        .join("/");
+      const dstInfo = coreModuleKey(targetCoreRel);
+      if (dstInfo === null) {
+        continue;
+      }
+      const dstRank = CORE_LAYER_RANKS.get(dstInfo.layer);
+      if (dstRank !== undefined && dstRank > srcRank) {
+        add(
+          "core.layer",
+          relativePath,
+          `layer violation: ${srcInfo.layer} (L${srcRank}) cannot import ${dstInfo.layer} (L${dstRank}) via ${specifier}`,
+        );
+      }
+      if (dstInfo.moduleKey !== srcInfo.moduleKey) {
+        edges.get(srcInfo.moduleKey).add(dstInfo.moduleKey);
+        if (!edges.has(dstInfo.moduleKey)) {
+          edges.set(dstInfo.moduleKey, new Set());
+        }
+      }
+    }
+  }
+
+  for (const scc of findTarjanSccs(edges)) {
+    add(
+      "core.cycle",
+      coreRootRel,
+      `internal dependency cycle detected among core modules: ${scc.join(" <-> ")}`,
+    );
+  }
+}
+
+const DUPLICATE_FUNCTION_MIN_LINES = 15;
+
+export async function checkDuplicateFunctions(root, files, add) {
+  const seen = new Map();
+  const targets = [
+    ...sourceFilesForPackage(files, "packages/core/src"),
+    ...sourceFilesForPackage(files, "packages/cli/src"),
+  ].sort();
+
+  for (const relativePath of targets) {
+    const content = await readFile(path.join(root, relativePath), "utf8");
+    const sourceFile = ts.createSourceFile(
+      relativePath,
+      content,
+      ScriptTarget.Latest,
+      true,
+    );
+    for (const statement of sourceFile.statements) {
+      if (
+        !ts.isFunctionDeclaration(statement) ||
+        statement.body === undefined
+      ) {
+        continue;
+      }
+      const startLine =
+        sourceFile.getLineAndCharacterOfPosition(statement.getStart(sourceFile))
+          .line + 1;
+      const endLine =
+        sourceFile.getLineAndCharacterOfPosition(statement.getEnd()).line + 1;
+      if (endLine - startLine + 1 < DUPLICATE_FUNCTION_MIN_LINES) {
+        continue;
+      }
+      const normalized = statement.body
+        .getText(sourceFile)
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0 && !line.startsWith("//"))
+        .join("\n");
+      const name = statement.name?.text ?? "<anonymous>";
+      const existing = seen.get(normalized);
+      if (existing !== undefined && existing.path !== relativePath) {
+        add(
+          "code.duplicate",
+          relativePath,
+          `function ${name} (line ${startLine}) duplicates ${existing.name} in ${existing.path}:${existing.line}`,
+        );
+      } else if (existing === undefined) {
+        seen.set(normalized, { path: relativePath, line: startLine, name });
+      }
+    }
+  }
+}
+
 export async function checkSourceImports(root, files, add) {
   for (const spec of PACKAGE_SPECS) {
     const packageRoot = path.join(root, spec.dir);

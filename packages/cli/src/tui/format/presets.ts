@@ -4,16 +4,12 @@ import {
   selectProductPreset,
   type CodepunkRuntime,
 } from "codepunk-core";
-import {
-  autonomyRulesHash,
-  loadScopedRules,
-  readOnlyLiveSwitchIssue,
-  readOnlyLiveWidenIssue,
-} from "codepunk-core";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { TuiState } from "../state.ts";
 import { selectModelReference } from "./model.ts";
 import { physicalModel } from "../chrome/model.ts";
+import { setAutonomyProfile } from "../commands/trust-actions.ts";
+export { setAutonomyProfile } from "../commands/trust-actions.ts";
 export async function listPresets(
   runtime: CodepunkRuntime,
   context: ExtensionCommandContext,
@@ -168,45 +164,4 @@ export async function usePreset(
       error instanceof ProductPresetError ? "warning" : "error",
     );
   }
-}
-
-export async function setAutonomyProfile(
-  runtime: CodepunkRuntime,
-  profile: "read-only" | "ask" | "scoped",
-): Promise<void> {
-  if (profile === "read-only") {
-    const issue = readOnlyLiveSwitchIssue({
-      pluginsEnabled: runtime.plugins.enabled,
-      mcpServers: runtime.mcpServers,
-      sandboxStartedWritable:
-        runtime.sandbox?.sandboxed === true &&
-        !runtime.permissionSnapshot.readOnly,
-    });
-    if (issue !== null) {
-      throw new Error(issue);
-    }
-  } else {
-    const issue = readOnlyLiveWidenIssue({
-      target: profile,
-      sandboxStartedReadOnly:
-        runtime.sandbox?.sandboxed === true &&
-        runtime.permissionSnapshot.readOnly,
-    });
-    if (issue !== null) {
-      throw new Error(issue);
-    }
-  }
-  if (profile !== "scoped") {
-    runtime.autonomy.setProfile(profile);
-    return;
-  }
-  const filePath = runtime.config.autonomy.scoped_rules;
-  if (filePath !== null && filePath.length > 0) {
-    const loaded = await loadScopedRules(filePath, runtime.paths);
-    runtime.autonomy.replaceRules(
-      loaded.rules,
-      autonomyRulesHash(loaded.rules),
-    );
-  }
-  runtime.autonomy.setProfile("scoped");
 }

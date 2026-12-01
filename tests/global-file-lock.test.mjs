@@ -14,7 +14,9 @@ import {
 const lockModule = await importSource(
   "packages/core/src/platform/file-lock.ts",
 );
-const modelModule = await importSource("packages/core/src/model/index.ts");
+const modelModule = await importSource(
+  "packages/core/src/state/model/index.ts",
+);
 const core = await importCore();
 
 function concurrentWrites(operation, count = 2) {

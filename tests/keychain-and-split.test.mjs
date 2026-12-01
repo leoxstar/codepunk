@@ -6,8 +6,12 @@ import { importCore, importSource } from "./support/core.mjs";
 import { REPO_ROOT, withTempDirectory } from "./support/helpers.mjs";
 
 const core = await importCore();
-const sandboxModule = await importSource("packages/core/src/sandbox/index.ts");
-const mcpModule = await importSource("packages/core/src/mcp/index.ts");
+const sandboxModule = await importSource(
+  "packages/core/src/security/sandbox/index.ts",
+);
+const mcpModule = await importSource(
+  "packages/core/src/capabilities/mcp/index.ts",
+);
 
 test("OS Keychain credential store offloads secrets out of auth.json, migrates existing keys, and fails closed on errors", async () => {
   await withTempDirectory("codepunk-keychain-auth-", async (root) => {
@@ -112,13 +116,13 @@ test("OS Keychain credential store offloads secrets out of auth.json, migrates e
 test("sandbox and mcp core monoliths stay split below 800 lines while preserving public exports", async () => {
   const sandboxLines = (
     await fs.readFile(
-      path.join(REPO_ROOT, "packages/core/src/sandbox/index.ts"),
+      path.join(REPO_ROOT, "packages/core/src/security/sandbox/index.ts"),
       "utf8",
     )
   ).split("\n").length;
   const mcpLines = (
     await fs.readFile(
-      path.join(REPO_ROOT, "packages/core/src/mcp/index.ts"),
+      path.join(REPO_ROOT, "packages/core/src/capabilities/mcp/index.ts"),
       "utf8",
     )
   ).split("\n").length;

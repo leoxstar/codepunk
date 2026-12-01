@@ -1,7 +1,9 @@
 import { importCore, importSource } from "./core.mjs";
 
 const core = await importCore();
-const sandboxModule = await importSource("packages/core/src/sandbox/index.ts");
+const sandboxModule = await importSource(
+  "packages/core/src/security/sandbox/index.ts",
+);
 const role = process.argv[2] ?? "cancel";
 if (role !== "cancel" && role !== "survive") {
   throw new Error(`unknown sandbox reset role: ${role}`);

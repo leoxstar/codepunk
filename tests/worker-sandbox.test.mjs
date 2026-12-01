@@ -424,7 +424,7 @@ test(
         assert.doesNotThrow(() => sandbox.assertHostLaunchToken(sandbox.token));
 
         const sandboxModule = pathToFileURL(
-          path.resolve("packages/core/src/workers/sandbox.ts"),
+          path.resolve("packages/core/src/runtime/workers/sandbox.ts"),
         ).href;
         const fdChild = (expected) => `
 import { readHostLaunchToken } from ${JSON.stringify(sandboxModule)};

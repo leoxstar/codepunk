@@ -6,7 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   checkCliSize,
+  checkCoreLayerDag,
   checkCoreSize,
+  checkDuplicateFunctions,
   checkSourceImports,
 } from "./checks/architecture.mjs";
 import { checkCiContract } from "./checks/ci.mjs";
@@ -200,6 +202,8 @@ export async function checkRepository({
   await checkSourceImports(normalizedRoot, scanned, add);
   await checkCliSize(normalizedRoot, scanned, add);
   await checkCoreSize(normalizedRoot, scanned, add);
+  await checkCoreLayerDag(normalizedRoot, scanned, add);
+  await checkDuplicateFunctions(normalizedRoot, scanned, add);
 
   if (requireBuilt) {
     await checkBuiltEntries(normalizedRoot, scanned, add);

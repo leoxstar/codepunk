@@ -17,7 +17,9 @@ import {
 } from "./support/helpers.mjs";
 
 const core = await importCore();
-const sandboxModule = await importSource("packages/core/src/sandbox/index.ts");
+const sandboxModule = await importSource(
+  "packages/core/src/security/sandbox/index.ts",
+);
 const execFileAsync = promisify(execFile);
 const POSIX_SRT_SKIP =
   process.platform === "win32"

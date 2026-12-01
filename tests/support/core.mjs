@@ -14,6 +14,14 @@ const SOURCE_PACKAGES = new Map([
     "codepunk-core",
     path.join(REPO_ROOT, "packages", "core", "src", "index.ts"),
   ],
+  [
+    "codepunk-core/testing",
+    path.join(REPO_ROOT, "packages", "core", "src", "testing.ts"),
+  ],
+  [
+    "codepunk-core/plugin-host",
+    path.join(REPO_ROOT, "packages", "core", "src", "plugin-host.ts"),
+  ],
 ]);
 
 let registered = false;
@@ -36,7 +44,18 @@ function ensureHooks() {
 
 export async function importCore() {
   ensureHooks();
-  return import(pathToFileURL(SOURCE_PACKAGES.get("codepunk-core")).href);
+  const [product, testing] = await Promise.all([
+    import(pathToFileURL(SOURCE_PACKAGES.get("codepunk-core")).href),
+    import(pathToFileURL(SOURCE_PACKAGES.get("codepunk-core/testing")).href),
+  ]);
+  return { ...testing, ...product };
+}
+
+export async function importCoreTesting() {
+  ensureHooks();
+  return import(
+    pathToFileURL(SOURCE_PACKAGES.get("codepunk-core/testing")).href
+  );
 }
 
 export async function importProtocol() {

@@ -15,9 +15,9 @@ import path from "node:path";
 import test from "node:test";
 import { importSource } from "./support/core.mjs";
 
-const diffModule = await importSource("packages/core/src/ops/diff.ts");
+const diffModule = await importSource("packages/core/src/runtime/ops/diff.ts");
 const reviewModule = await importSource(
-  "packages/core/src/reviewer/structured.ts",
+  "packages/core/src/runtime/reviewer/structured.ts",
 );
 
 function git(root, args) {

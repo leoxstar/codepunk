@@ -35,55 +35,65 @@ export function checkExports(root, spec, manifest, add) {
     return;
   }
   const exportKeys = ownKeys(exportsValue);
-  if (!sameSet(exportKeys, ["."])) {
+  const allowedExports = spec.allowedExports ?? ["."];
+  if (!sameSet(exportKeys, allowedExports)) {
     add(
       "pkg.exports",
       relativeManifest,
-      "only the package root export is permitted",
+      allowedExports.length === 1
+        ? "only the package root export is permitted"
+        : `exports must be exactly ${allowedExports.join(", ")}`,
     );
   }
-  const rootExport = exportsValue["."];
-  if (
-    !rootExport ||
-    typeof rootExport !== "object" ||
-    !sameSet(ownKeys(rootExport), ["import", "types"])
-  ) {
-    add(
-      "pkg.exports",
-      relativeManifest,
-      "root export must declare exactly import and types",
-    );
-    return;
-  }
+  for (const exportKey of allowedExports) {
+    const entryExport = exportsValue[exportKey];
+    if (
+      !entryExport ||
+      typeof entryExport !== "object" ||
+      !sameSet(ownKeys(entryExport), ["import", "types"])
+    ) {
+      add(
+        "pkg.exports",
+        relativeManifest,
+        `export "${exportKey}" must declare exactly import and types`,
+      );
+      continue;
+    }
 
-  const importTarget = rootExport.import;
-  const typesTarget = rootExport.types;
-  if (
-    typeof importTarget !== "string" ||
-    !importTarget.startsWith("./dist/") ||
-    !importTarget.endsWith(".js") ||
-    importTarget.includes("*") ||
-    importTarget.split("/").includes("..")
-  ) {
-    add("pkg.exports", relativeManifest, "invalid ESM import target");
-  }
-  if (
-    typeof typesTarget !== "string" ||
-    !typesTarget.startsWith("./dist/") ||
-    !typesTarget.endsWith(".d.ts") ||
-    typesTarget.includes("*") ||
-    typesTarget.split("/").includes("..")
-  ) {
-    add(
-      "pkg.exports",
-      relativeManifest,
-      "invalid TypeScript declaration target",
-    );
-  }
+    const importTarget = entryExport.import;
+    const typesTarget = entryExport.types;
+    if (
+      typeof importTarget !== "string" ||
+      !importTarget.startsWith("./dist/") ||
+      !importTarget.endsWith(".js") ||
+      importTarget.includes("*") ||
+      importTarget.split("/").includes("..")
+    ) {
+      add("pkg.exports", relativeManifest, "invalid ESM import target");
+    }
+    if (
+      typeof typesTarget !== "string" ||
+      !typesTarget.startsWith("./dist/") ||
+      !typesTarget.endsWith(".d.ts") ||
+      typesTarget.includes("*") ||
+      typesTarget.split("/").includes("..")
+    ) {
+      add(
+        "pkg.exports",
+        relativeManifest,
+        "invalid TypeScript declaration target",
+      );
+    }
 
-  const sourceEntry = path.join(root, spec.dir, "src", "index.ts");
-  if (!existsSync(sourceEntry)) {
-    add("pkg.exports", relativeManifest, "missing src/index.ts entry source");
+    const expectedStem = exportKey === "." ? "index" : exportKey.slice(2);
+    const sourceEntry = path.join(root, spec.dir, "src", `${expectedStem}.ts`);
+    if (!existsSync(sourceEntry)) {
+      add(
+        "pkg.exports",
+        relativeManifest,
+        `missing src/${expectedStem}.ts entry source`,
+      );
+    }
   }
 }
 

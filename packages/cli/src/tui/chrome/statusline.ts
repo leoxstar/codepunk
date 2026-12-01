@@ -34,7 +34,7 @@ export function resolveLiveTheme(
   }
 }
 
-function paint(
+export function paint(
   theme: PanelTheme | undefined,
   color: PanelColor,
   text: string,

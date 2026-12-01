@@ -93,7 +93,7 @@ test(
   { skip: process.platform !== "win32" ? "Windows-only npm shim" : false },
   async () => {
     const packageModule = await importSource(
-      "packages/core/src/ops/package.ts",
+      "packages/core/src/runtime/ops/package.ts",
     );
     const native = packageModule.nativeNpmInvocation(
       { command: "npm", args: ["--version"] },
