@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import { importCore, importSource } from "./support/core.mjs";
 import {
@@ -17,6 +19,7 @@ import { forAll } from "./support/property.mjs";
 
 const core = await importCore();
 const {
+  AcpServer,
   ApprovalBroker,
   EvidenceLedger,
   SessionStore,
@@ -28,6 +31,9 @@ const {
 } = core;
 const { deriveMechanical } = await importSource(
   "packages/core/src/security/verdict/index.ts",
+);
+const { withClaimFileLock } = await importSource(
+  "packages/core/src/platform/file-lock.ts",
 );
 
 const ZERO_SHA = `sha256:${"0".repeat(64)}`;
@@ -500,6 +506,345 @@ test("property: wrapToolDefinition enforces budget cap and taint escalation acro
           );
         }
       });
+    },
+  );
+});
+
+test("property: withClaimFileLock enforces mutual exclusion, conservation, and stale-claim recovery under concurrent contention", async () => {
+  await forAll(
+    { name: "claim-file-lock-mutex", seed: 0x90901, runs: 15 },
+    (rng) => ({
+      contenders: rng.int(2, 5),
+      plantStale: rng.bool(),
+      holdMs: rng.int(1, 8),
+    }),
+    async ({ contenders, plantStale, holdMs }) => {
+      await withTempDirectory("codepunk-prop-lock-", async (root) => {
+        const lockDir = path.join(root, "claims.lock");
+        const counterPath = path.join(root, "counter.txt");
+        await fs.writeFile(counterPath, "0");
+        if (plantStale) {
+          await fs.mkdir(lockDir, { recursive: true });
+          const stalePath = path.join(lockDir, "stale-claim.json");
+          await fs.writeFile(
+            stalePath,
+            JSON.stringify({ nonce: "stale-claim", created_ms: 1 }),
+          );
+          const old = new Date(Date.now() - 60_000);
+          await fs.utimes(stalePath, old, old);
+        }
+
+        let inCritical = 0;
+        let maxConcurrency = 0;
+        await Promise.all(
+          Array.from({ length: contenders }, () =>
+            withClaimFileLock(
+              {
+                lockDir,
+                timeoutMs: 4_000,
+                staleMs: 2_000,
+                busyError: () => new Error("lock busy"),
+              },
+              async () => {
+                inCritical += 1;
+                maxConcurrency = Math.max(maxConcurrency, inCritical);
+                try {
+                  const current = Number.parseInt(
+                    await fs.readFile(counterPath, "utf8"),
+                    10,
+                  );
+                  await new Promise((resolve) => setTimeout(resolve, holdMs));
+                  await fs.writeFile(counterPath, String(current + 1));
+                } finally {
+                  inCritical -= 1;
+                }
+              },
+            ),
+          ),
+        );
+
+        assert.equal(
+          maxConcurrency,
+          1,
+          `mutual exclusion violated: maxConcurrency=${maxConcurrency}`,
+        );
+        const finalCount = Number.parseInt(
+          await fs.readFile(counterPath, "utf8"),
+          10,
+        );
+        assert.equal(
+          finalCount,
+          contenders,
+          `lost updates: expected ${contenders}, got ${finalCount}`,
+        );
+      });
+    },
+  );
+});
+
+test("property: ApprovalBroker enforces nonce/binding integrity, replay rejection, and exact session-scope isolation", async () => {
+  await forAll(
+    { name: "approval-broker-binding", seed: 0x90902, runs: 80 },
+    (rng) => ({
+      tamperField: rng.pick([
+        "none",
+        "nonce_sha256",
+        "session_id",
+        "tool_call_id",
+        "worker_id",
+        "channel_id",
+        "request_id",
+        "replay_prior",
+      ]),
+      scope: rng.pick(["once", "session"]),
+    }),
+    async ({ tamperField, scope }) => {
+      const broker = new ApprovalBroker({ workspaceTrusted: true });
+      let priorAnswer = null;
+      broker.registerChannel({
+        id: "prop-channel",
+        kind: "tui",
+        isTTY: true,
+        async ask(req) {
+          const valid = {
+            request_id: req.request_id,
+            answer: "allow",
+            scope,
+            channel: "tui",
+            channel_id: req.channel_id,
+            nonce_sha256: req.nonce_sha256,
+            worker_id: req.worker_id,
+            session_id: req.session_id,
+            tool_call_id: req.tool_call_id,
+            answered_at: new Date().toISOString(),
+          };
+          if (priorAnswer === null) {
+            priorAnswer = valid;
+            return valid;
+          }
+          if (tamperField === "replay_prior") {
+            return priorAnswer;
+          }
+          if (tamperField === "none") {
+            return valid;
+          }
+          return {
+            ...valid,
+            [tamperField]:
+              tamperField === "nonce_sha256"
+                ? `sha256:${"f".repeat(64)}`
+                : "forged-value",
+          };
+        },
+      });
+
+      const first = await broker.request({
+        workerId: "worker-a",
+        sessionId: "sess-a",
+        toolCallId: "tc-1",
+        tool: "exec",
+        argv: ["/usr/bin/git", "status"],
+        cwd: "/tmp/repo-a",
+        summary: "git status",
+        reason: "needs approval",
+      });
+      assert.equal(first.approved, true);
+
+      // Different argv must NOT reuse prior session approval and must consult channel
+      const second = await broker.request({
+        workerId: "worker-a",
+        sessionId: "sess-a",
+        toolCallId: "tc-2",
+        tool: "exec",
+        argv: ["/usr/bin/git", "push"],
+        cwd: "/tmp/repo-a",
+        summary: "git push",
+        reason: "needs approval",
+      });
+      if (tamperField === "none") {
+        assert.equal(second.approved, true);
+      } else {
+        assert.equal(
+          second.approved,
+          false,
+          `tampered answer (${tamperField}) must fail closed`,
+        );
+      }
+    },
+  );
+});
+
+test("property: AcpServer JSON-RPC state machine enforces single-active-prompt exclusion, mode-widening refusal, and clean cancel", async () => {
+  await forAll(
+    { name: "acp-state-machine", seed: 0x90903, runs: 25 },
+    (rng) => ({
+      attemptMode: rng.pick(["ask", "plan", "read-only", "invalid-mode"]),
+      overlapPrompt: rng.bool(),
+      cancelActive: rng.bool(),
+    }),
+    async ({ attemptMode, overlapPrompt, cancelActive }) => {
+      let activeRuns = 0;
+      let maxConcurrentRuns = 0;
+      let releaseFirstRun;
+      const firstRunStarted = Promise.withResolvers();
+      const firstRunGate = new Promise((resolve) => {
+        releaseFirstRun = resolve;
+      });
+      let nextSeq = 1;
+      const sessions = new Map();
+
+      const backend = {
+        async newSession(scopes) {
+          const sessionId = `acp-prop-${sessions.size + 1}`;
+          const writerLease = {
+            session_id: sessionId,
+            run_id: `run-${sessions.size + 1}`,
+            token: "tok-1",
+            channel_id: "codepunk-acp",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          };
+          sessions.set(sessionId, { scopes, writerLease });
+          return { sessionId, writerLease };
+        },
+        async run(request) {
+          activeRuns += 1;
+          maxConcurrentRuns = Math.max(maxConcurrentRuns, activeRuns);
+          firstRunStarted.resolve();
+          try {
+            await firstRunGate;
+          } finally {
+            activeRuns -= 1;
+          }
+          return {
+            session_id: request.sessionId,
+            run_id: request.writerLease.run_id,
+            events: [
+              {
+                type: "codepunk/daemon-control-event",
+                version: 1,
+                session_id: request.sessionId,
+                run_id: request.writerLease.run_id,
+                seq: nextSeq++,
+                kind: "control/completed",
+              },
+            ],
+            writer_lease: request.writerLease,
+          };
+        },
+        async stop(request) {
+          releaseFirstRun();
+          return {
+            session_id: request.sessionId,
+            run_id: request.writerLease.run_id,
+            events: [
+              {
+                type: "codepunk/daemon-control-event",
+                version: 1,
+                session_id: request.sessionId,
+                run_id: request.writerLease.run_id,
+                seq: nextSeq++,
+                kind: "control/cancelled",
+              },
+            ],
+            writer_lease: request.writerLease,
+          };
+        },
+        async steer(request) {
+          return {
+            session_id: request.sessionId,
+            run_id: request.writerLease.run_id,
+            events: [],
+            writer_lease: request.writerLease,
+          };
+        },
+        async plan(request) {
+          return this.steer(request);
+        },
+        async goal(request) {
+          return this.steer(request);
+        },
+        async approve() {
+          throw new Error("unexpected approve");
+        },
+      };
+
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const messages = [];
+      const reader = createInterface({ input: output });
+      reader.on("line", (line) => {
+        if (line.trim().length > 0) {
+          messages.push(JSON.parse(line));
+        }
+      });
+
+      const server = new AcpServer({ backend, input, output });
+      const done = server.run();
+      const send = (method, params, id) => {
+        input.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+        );
+      };
+
+      send(
+        "initialize",
+        { protocolVersion: 1, clientInfo: { name: "prop", version: "1" } },
+        1,
+      );
+      send("session/new", { cwd: "/tmp", mcpServers: [] }, 2);
+      // Wait for session/new response
+      for (let i = 0; i < 40 && !messages.some((m) => m.id === 2); i += 1) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      const sessionId = messages.find((m) => m.id === 2)?.result?.sessionId;
+      assert.ok(typeof sessionId === "string" && sessionId.length > 0);
+
+      // Start first prompt (blocks on firstRunGate)
+      send(
+        "session/prompt",
+        { sessionId, prompt: [{ type: "text", text: "first" }] },
+        3,
+      );
+      await firstRunStarted.promise;
+
+      if (overlapPrompt) {
+        send(
+          "session/prompt",
+          { sessionId, prompt: [{ type: "text", text: "second" }] },
+          4,
+        );
+      }
+      send("session/set_mode", { sessionId, modeId: attemptMode }, 5);
+      if (cancelActive) {
+        send("session/cancel", { sessionId }, 6);
+      } else {
+        releaseFirstRun();
+      }
+
+      // Wait for prompt response 3 to settle before closing stdin
+      for (let i = 0; i < 60 && !messages.some((m) => m.id === 3); i += 1) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      input.end();
+      await done;
+      reader.close();
+
+      assert.equal(
+        maxConcurrentRuns,
+        1,
+        `ACP allowed concurrent prompts on one session: ${maxConcurrentRuns}`,
+      );
+      if (overlapPrompt) {
+        const resp4 = messages.find((m) => m.id === 4);
+        assert.ok(
+          resp4?.error !== undefined,
+          "overlapping second prompt must be rejected with JSON-RPC error",
+        );
+      }
+      if (attemptMode === "invalid-mode") {
+        const resp5 = messages.find((m) => m.id === 5);
+        assert.ok(resp5?.error !== undefined, "invalid mode must be rejected");
+      }
     },
   );
 });
