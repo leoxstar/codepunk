@@ -106,18 +106,25 @@ function resourceErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function resourceParamsRecord(params: unknown): Record<string, unknown> {
+  if (params === null || typeof params !== "object" || Array.isArray(params)) {
+    return {};
+  }
+  return params as Record<string, unknown>;
+}
+
 async function resourceJsonResult(
   tool: string,
   server: string | undefined,
   payload: Record<string, unknown>,
-): Promise<any> {
+) {
   const limited = await limitMcpContent([
     { type: "text", text: JSON.stringify(payload) },
   ]);
   return {
     content: limited.content,
     details: { server: server ?? "", tool, mcp: true },
-    structuredContent: payload as any,
+    structuredContent: payload as never,
   };
 }
 
@@ -247,7 +254,7 @@ export function createResourceTools(
     },
     annotations: { readOnlyHint: true },
     async execute(_toolCallId, params, signal) {
-      const input = params as Record<string, unknown>;
+      const input = resourceParamsRecord(params);
       const payload = await list(
         input,
         signal,
@@ -295,7 +302,7 @@ export function createResourceTools(
     },
     annotations: { readOnlyHint: true },
     async execute(_toolCallId, params, signal) {
-      const input = params as Record<string, unknown>;
+      const input = resourceParamsRecord(params);
       const payload = await list(
         input,
         signal,
@@ -345,7 +352,7 @@ export function createResourceTools(
     },
     annotations: { readOnlyHint: true },
     async execute(_toolCallId, params, signal) {
-      const input = params as Record<string, unknown>;
+      const input = resourceParamsRecord(params);
       const serverName = resourceStringArgument(input, "server");
       const uri = resourceStringArgument(input, "uri");
       if (serverName === undefined) {

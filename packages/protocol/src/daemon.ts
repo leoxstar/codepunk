@@ -83,6 +83,16 @@ export const DAEMON_SCOPES = [
 
 export type DaemonScope = (typeof DAEMON_SCOPES)[number];
 
+export const DaemonScopeSchema = Type.Union([
+  Type.Literal("daemon:read"),
+  Type.Literal("sessions:read"),
+  Type.Literal("sessions:write"),
+  Type.Literal("runs:write"),
+  Type.Literal("approvals:write"),
+  Type.Literal("plan:write"),
+  Type.Literal("goal:write"),
+]);
+
 const DaemonErrorMessageSchema = Type.String({
   minLength: 1,
   maxLength: DAEMON_MESSAGE_LIMIT,

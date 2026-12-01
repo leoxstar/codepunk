@@ -15,8 +15,11 @@ export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const ID_RE = PLUGIN_ID_RE;
 const VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/u;
 const TOOL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
-const DOMAIN_RE =
-  /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[0-9]{1,5})?$/u;
+const DOMAIN_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const DOMAIN_RE = new RegExp(
+  `^(?:\\*\\.(?:${DOMAIN_LABEL}\\.)+${DOMAIN_LABEL}|(?:${DOMAIN_LABEL}\\.)*${DOMAIN_LABEL})(?::[0-9]{1,5})?$`,
+  "u",
+);
 const TOP_LEVEL = new Set([
   "id",
   "version",

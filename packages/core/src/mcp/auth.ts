@@ -189,6 +189,32 @@ export class McpAuthStore {
         `${this.path} has an unsupported shape; remove it and sign in again`,
       );
     }
+    const servers = (parsed as Record<string, unknown>)["servers"] as Record<
+      string,
+      unknown
+    >;
+    for (const [serverName, entry] of Object.entries(servers)) {
+      const validEntry =
+        entry !== null &&
+        typeof entry === "object" &&
+        !Array.isArray(entry) &&
+        typeof (entry as Record<string, unknown>)["serverUrl"] === "string" &&
+        ((entry as Record<string, unknown>)["tokensExpireAt"] === undefined ||
+          (typeof (entry as Record<string, unknown>)["tokensExpireAt"] ===
+            "number" &&
+            Number.isFinite(
+              (entry as Record<string, unknown>)["tokensExpireAt"] as number,
+            )));
+      if (!validEntry) {
+        if (options.tolerateCorrupt === true) {
+          return emptyDocument();
+        }
+        throw new McpAuthError(
+          "mcp.auth_corrupt",
+          `${this.path} has an invalid entry for server ${serverName}; remove it and sign in again`,
+        );
+      }
+    }
     if (process.platform !== "win32") {
       await fs.chmod(this.path, 0o600).catch(() => {});
     }

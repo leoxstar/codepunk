@@ -569,8 +569,21 @@ export function applyEnvironment(
     sandbox: target.sandbox.mode,
   };
   const mappings: Array<[string, string, (value: string) => unknown]> = [
-    ["CODEPUNK_MODEL_PROVIDER", "model.provider", (value) => value],
-    ["CODEPUNK_MODEL_ID", "model.id", (value) => value],
+    [
+      "CODEPUNK_MODEL_PROVIDER",
+      "model.provider",
+      (value) =>
+        validateValue(
+          "model.provider",
+          value,
+          KEY_SPECS.get("model.provider")!,
+        ),
+    ],
+    [
+      "CODEPUNK_MODEL_ID",
+      "model.id",
+      (value) => validateValue("model.id", value, KEY_SPECS.get("model.id")!),
+    ],
     [
       "CODEPUNK_MODEL_THINKING",
       "model.thinking",

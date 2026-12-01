@@ -1,4 +1,4 @@
-import type { TSchema } from "typebox";
+import type { Static, TSchema } from "typebox";
 import { Check, Errors } from "typebox/value";
 
 export {
@@ -463,12 +463,12 @@ export type SchemaIssue = {
   message: string;
 };
 
-export function validateSchema(
-  schema: TSchema,
+export function validateSchema<T extends TSchema>(
+  schema: T,
   value: unknown,
-): { ok: true; value: unknown } | { ok: false; issues: SchemaIssue[] } {
+): { ok: true; value: Static<T> } | { ok: false; issues: SchemaIssue[] } {
   if (Check(schema, value)) {
-    return { ok: true, value };
+    return { ok: true, value: value as Static<T> };
   }
   const issues = Errors(schema, value).map((error) => ({
     path: error.instancePath || "/",

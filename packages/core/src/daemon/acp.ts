@@ -15,10 +15,11 @@ import {
   DAEMON_SCOPES,
   DAEMON_WRITE_LEASE_TTL_MS,
   validateSchema,
+  type AcpErrorCode,
   type AcpInitializeResult,
-  type AcpModeId,
   type AcpPermissionOutcome,
   type AcpPromptBlock,
+  type AcpRequest,
   type AcpRequestPermissionRequest,
   type AcpResponse,
   type AcpSessionModeState,
@@ -70,82 +71,7 @@ interface AcpRunState {
 
 type AcpWireMode = "scoped" | "standard";
 
-type AcpErrorCode =
-  | -32700
-  | -32600
-  | -32601
-  | -32602
-  | -32603
-  | 49001
-  | 49002
-  | 49003
-  | 49004
-  | 49005
-  | 49006
-  | 49007;
-
-type AcpWireRequest =
-  | {
-      id: string | number;
-      method: "initialize";
-      params?: {
-        protocolVersion?: 1;
-        scopes?: DaemonScope[];
-        clientCapabilities?: Record<string, unknown>;
-        clientInfo?: { name: string; title?: string; version?: string };
-      };
-    }
-  | {
-      id: string | number;
-      method: "session/new";
-      params?: {
-        scopes?: DaemonScope[];
-        cwd?: string;
-        mcpServers?: unknown[];
-      };
-    }
-  | {
-      id: string | number;
-      method: "session/load";
-      params: {
-        sessionId: string;
-        cwd?: string;
-        mcpServers?: unknown[];
-      };
-    }
-  | {
-      id: string | number;
-      method: "session/set_model";
-      params: {
-        sessionId: string;
-        modelId: string;
-      };
-    }
-  | {
-      id: string | number;
-      method: "session/set_mode";
-      params: {
-        sessionId: string;
-        modeId: AcpModeId;
-      };
-    }
-  | {
-      id: string | number;
-      method: "session/prompt";
-      params: {
-        sessionId: string;
-        prompt: string | AcpPromptBlock[];
-        reason?: string;
-      };
-    }
-  | {
-      id?: string | number;
-      method: "session/cancel";
-      params: {
-        sessionId: string;
-        reason?: string;
-      };
-    };
+const ACP_TEXT_CHUNK_LIMIT = 60_000;
 
 const STANDARD_ACP_DEFAULT_SCOPES: readonly DaemonScope[] = [
   "daemon:read",
@@ -403,7 +329,7 @@ export class AcpServer {
       this.writeError(requestId(value), -32600);
       return;
     }
-    const request = validation.value as unknown as AcpWireRequest;
+    const request = validation.value;
     if (request.method === "initialize") {
       this.handleInitialize(request);
       return;
@@ -435,9 +361,12 @@ export class AcpServer {
   }
 
   private handleInitialize(
-    request: Extract<AcpWireRequest, { method: "initialize" }>,
+    request: Extract<AcpRequest, { method: "initialize" }>,
   ): void {
-    const explicitScopes = request.params?.scopes;
+    const explicitScopes =
+      request.params !== undefined && "scopes" in request.params
+        ? request.params.scopes
+        : undefined;
     if (Array.isArray(explicitScopes)) {
       this.mode = "scoped";
       this.scopes = explicitScopes;
@@ -482,13 +411,16 @@ export class AcpServer {
   }
 
   private async handleNewSession(
-    request: Extract<AcpWireRequest, { method: "session/new" }>,
+    request: Extract<AcpRequest, { method: "session/new" }>,
   ): Promise<void> {
     try {
       if (!this.initialized) {
         throw new ControlScopeError("initialize must be called first");
       }
-      const requestedScopes = request.params?.scopes;
+      const requestedScopes =
+        request.params !== undefined && "scopes" in request.params
+          ? request.params.scopes
+          : undefined;
       const effectiveScopes =
         requestedScopes !== undefined ? requestedScopes : [...this.scopes];
       if (
@@ -497,7 +429,10 @@ export class AcpServer {
       ) {
         throw new ControlScopeError();
       }
-      const cwd = request.params?.cwd;
+      const cwd =
+        request.params !== undefined && "cwd" in request.params
+          ? request.params.cwd
+          : undefined;
       const session = await this.backend.newSession(
         effectiveScopes,
         cwd === undefined ? undefined : { cwd },
@@ -540,7 +475,7 @@ export class AcpServer {
   }
 
   private async handleLoadSession(
-    request: Extract<AcpWireRequest, { method: "session/load" }>,
+    request: Extract<AcpRequest, { method: "session/load" }>,
     setup: Promise<void>,
   ): Promise<void> {
     try {
@@ -629,7 +564,7 @@ export class AcpServer {
   }
 
   private async handleSetModel(
-    request: Extract<AcpWireRequest, { method: "session/set_model" }>,
+    request: Extract<AcpRequest, { method: "session/set_model" }>,
   ): Promise<void> {
     try {
       if (!this.initialized) {
@@ -660,7 +595,7 @@ export class AcpServer {
   }
 
   private async handleSetMode(
-    request: Extract<AcpWireRequest, { method: "session/set_mode" }>,
+    request: Extract<AcpRequest, { method: "session/set_mode" }>,
   ): Promise<void> {
     try {
       if (!this.initialized) {
@@ -704,7 +639,7 @@ export class AcpServer {
 
   private async handleControlRequest(
     request: Extract<
-      AcpWireRequest,
+      AcpRequest,
       { method: "session/prompt" | "session/cancel" }
     >,
     setup: Promise<void>,
@@ -742,7 +677,7 @@ export class AcpServer {
   }
 
   private async runPrompt(
-    request: Extract<AcpWireRequest, { method: "session/prompt" }>,
+    request: Extract<AcpRequest, { method: "session/prompt" }>,
     session: AcpSessionState,
   ): Promise<void> {
     const normalizedPrompt = normalizeAcpPrompt(request.params.prompt);
@@ -859,7 +794,7 @@ export class AcpServer {
   }
 
   private async cancelRun(
-    request: Extract<AcpWireRequest, { method: "session/cancel" }>,
+    request: Extract<AcpRequest, { method: "session/cancel" }>,
     session: AcpSessionState,
   ): Promise<void> {
     const reason = request.params.reason ?? "acp cancel";
@@ -958,13 +893,19 @@ export class AcpServer {
   ): void {
     if (this.mode === "standard") {
       if (assistantText !== undefined && assistantText.length > 0) {
-        this.emitSessionUpdate(sessionId, {
-          sessionUpdate: "agent_message_chunk",
-          content: {
-            type: "text",
-            text: assistantText,
-          },
-        });
+        for (
+          let offset = 0;
+          offset < assistantText.length;
+          offset += ACP_TEXT_CHUNK_LIMIT
+        ) {
+          this.emitSessionUpdate(sessionId, {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: assistantText.slice(offset, offset + ACP_TEXT_CHUNK_LIMIT),
+            },
+          });
+        }
       }
       return;
     }
@@ -986,7 +927,17 @@ export class AcpServer {
   private writeResponse(response: AcpResponse): void {
     const validation = validateSchema(AcpResponseSchema, response);
     if (!validation.ok) {
-      this.writeError(response.id, -32603);
+      this.writeRaw({
+        jsonrpc: "2.0",
+        id:
+          typeof response.id === "string" || typeof response.id === "number"
+            ? response.id
+            : null,
+        error: {
+          code: -32603,
+          message: ACP_ERROR_MESSAGES["-32603"],
+        },
+      });
       return;
     }
     this.writeRaw(response);

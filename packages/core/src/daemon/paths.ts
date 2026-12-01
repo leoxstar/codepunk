@@ -1,5 +1,5 @@
 import path from "node:path";
-import { normalizeAbsolute } from "../platform/path.ts";
+import { isInsidePath, normalizeAbsolute } from "../platform/path.ts";
 import type { ProjectPaths } from "../platform/paths.ts";
 
 function unixSocketPathLimit(): number {
@@ -14,14 +14,6 @@ function unixSocketPathLimit(): number {
   );
 }
 
-function isInside(root: string, candidate: string): boolean {
-  const relative = path.relative(normalizeAbsolute(root), candidate);
-  return (
-    relative === "" ||
-    (!relative.startsWith("..") && !path.isAbsolute(relative))
-  );
-}
-
 export function daemonSocketPath(
   paths: Pick<ProjectPaths, "home" | "projectId">,
   override?: string,
@@ -30,7 +22,7 @@ export function daemonSocketPath(
   const socketPath = normalizeAbsolute(
     override ?? path.join(home, "run", `${paths.projectId}.sock`),
   );
-  if (!isInside(home, socketPath)) {
+  if (!isInsidePath(home, socketPath)) {
     throw new Error("daemon socket must stay under CODEPUNK_HOME");
   }
   const limit = unixSocketPathLimit();

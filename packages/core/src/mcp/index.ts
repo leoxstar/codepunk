@@ -226,7 +226,7 @@ function createTool(
         ? tool.inputSchema
         : {},
     ) as never,
-    async execute(_toolCallId: string, params: unknown): Promise<any> {
+    async execute(_toolCallId: string, params: unknown) {
       let result: CallToolResult;
       try {
         result = await client.callTool(

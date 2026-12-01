@@ -326,68 +326,69 @@ export class RuntimeControlBackend implements ControlBackend {
     }
     open.activeRun = true;
     this.startLeaseHeartbeat(open);
-    const events = [
-      this.event(
-        request.sessionId,
-        open.lease.run_id,
-        "control/accepted",
-        request.reason,
-      ),
-    ];
-    const bridge =
-      request.onUpdate === undefined
-        ? null
-        : createPiToAcpUpdateBridge(request.onUpdate);
-    const sessionWithSubscribe = open.runtime.host.session as {
-      subscribe?: (listener: (event: unknown) => void) => () => void;
-    };
-    const unsubscribe =
-      bridge !== null && typeof sessionWithSubscribe.subscribe === "function"
-        ? sessionWithSubscribe.subscribe((event) => {
-            bridge.onEvent(event);
-          })
-        : null;
-    let failure: string | null = null;
     try {
-      const before = open.runtime.session.allEvents.length;
-      await open.runtime.host.session.prompt(request.prompt);
-      failure = this.runFailure(open.runtime, before);
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-    } finally {
-      unsubscribe?.();
-    }
-    if (failure !== null) {
-      events.push(
+      const events = [
         this.event(
           request.sessionId,
           open.lease.run_id,
-          "control/error",
-          failure,
+          "control/accepted",
+          request.reason,
         ),
+      ];
+      const bridge =
+        request.onUpdate === undefined
+          ? null
+          : createPiToAcpUpdateBridge(request.onUpdate);
+      const sessionWithSubscribe = open.runtime.host.session as {
+        subscribe?: (listener: (event: unknown) => void) => () => void;
+      };
+      const unsubscribe =
+        bridge !== null && typeof sessionWithSubscribe.subscribe === "function"
+          ? sessionWithSubscribe.subscribe((event) => {
+              bridge.onEvent(event);
+            })
+          : null;
+      let failure: string | null = null;
+      try {
+        const before = open.runtime.session.allEvents.length;
+        await open.runtime.host.session.prompt(request.prompt);
+        failure = this.runFailure(open.runtime, before);
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+      } finally {
+        unsubscribe?.();
+      }
+      if (failure !== null) {
+        events.push(
+          this.event(
+            request.sessionId,
+            open.lease.run_id,
+            "control/error",
+            failure,
+          ),
+        );
+        throw new ControlRunError(failure, events);
+      }
+      events.push(
+        this.event(request.sessionId, open.lease.run_id, "control/completed"),
       );
+      const messages = (
+        open.runtime.host.session as { messages?: readonly unknown[] }
+      ).messages;
+      const assistantText = Array.isArray(messages)
+        ? extractLatestAssistantText(messages)
+        : "";
+      return {
+        ...this.result(request, open.lease, events),
+        ...(assistantText.length > 0 ? { assistantText } : {}),
+        ...(bridge !== null
+          ? { streamedAssistantText: bridge.sawAssistantText() }
+          : {}),
+      };
+    } finally {
       open.activeRun = false;
       this.stopLeaseHeartbeat(open);
-      throw new ControlRunError(failure, events);
     }
-    events.push(
-      this.event(request.sessionId, open.lease.run_id, "control/completed"),
-    );
-    const messages = (
-      open.runtime.host.session as { messages?: readonly unknown[] }
-    ).messages;
-    const assistantText = Array.isArray(messages)
-      ? extractLatestAssistantText(messages)
-      : "";
-    open.activeRun = false;
-    this.stopLeaseHeartbeat(open);
-    return {
-      ...this.result(request, open.lease, events),
-      ...(assistantText.length > 0 ? { assistantText } : {}),
-      ...(bridge !== null
-        ? { streamedAssistantText: bridge.sawAssistantText() }
-        : {}),
-    };
   }
 
   private runFailure(

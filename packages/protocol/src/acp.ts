@@ -5,6 +5,7 @@ import {
   DAEMON_SCOPES,
   DAEMON_WRITE_LEASE_TTL_MS,
   DaemonControlEventSchema,
+  DaemonScopeSchema,
   DaemonSessionIdSchema,
   DaemonWriterLeaseSchema,
 } from "./daemon.ts";
@@ -149,10 +150,7 @@ export const AcpInitializeParamsSchema = Type.Union([
   Type.Object(
     {
       protocolVersion: Type.Literal(ACP_PROTOCOL_VERSION),
-      scopes: Type.Array(
-        Type.Union(DAEMON_SCOPES.map((scope) => Type.Literal(scope))),
-        { uniqueItems: true },
-      ),
+      scopes: Type.Array(DaemonScopeSchema, { uniqueItems: true }),
     },
     { additionalProperties: false },
   ),
@@ -195,10 +193,7 @@ export const AcpInitializeParamsSchema = Type.Union([
 export const AcpSessionNewParamsSchema = Type.Union([
   Type.Object(
     {
-      scopes: Type.Array(
-        Type.Union(DAEMON_SCOPES.map((scope) => Type.Literal(scope))),
-        { uniqueItems: true },
-      ),
+      scopes: Type.Array(DaemonScopeSchema, { uniqueItems: true }),
     },
     { additionalProperties: false },
   ),

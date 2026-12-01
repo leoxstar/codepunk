@@ -84,7 +84,25 @@ function errorFrame(
 }
 
 function send(frame: Record<string, unknown>): void {
-  process.stdout.write(`${JSON.stringify(frame)}\n`);
+  const encoded = `${JSON.stringify(frame)}\n`;
+  if (Buffer.byteLength(encoded, "utf8") > MAX_FRAME_BYTES) {
+    const callId =
+      typeof frame["call_id"] === "string" ? frame["call_id"] : "unknown";
+    const pluginId =
+      typeof frame["plugin_id"] === "string" ? frame["plugin_id"] : "plugin";
+    process.stdout.write(
+      `${JSON.stringify(
+        errorFrame(
+          callId,
+          pluginId,
+          "plugin.frame_too_large",
+          `plugin response exceeds ${MAX_FRAME_BYTES} bytes`,
+        ),
+      )}\n`,
+    );
+    return;
+  }
+  process.stdout.write(encoded);
 }
 
 async function main(): Promise<void> {
@@ -245,9 +263,9 @@ async function main(): Promise<void> {
         );
         return;
       }
-      let frame: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        frame = JSON.parse(line) as Record<string, unknown>;
+        parsed = JSON.parse(line);
       } catch {
         send(
           errorFrame(
@@ -259,6 +277,22 @@ async function main(): Promise<void> {
         );
         return;
       }
+      if (
+        parsed === null ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed)
+      ) {
+        send(
+          errorFrame(
+            "unknown",
+            pluginId,
+            "plugin.invalid_request",
+            "request frame must be a JSON object",
+          ),
+        );
+        return;
+      }
+      const frame = parsed as Record<string, unknown>;
       const callId =
         typeof frame["call_id"] === "string" ? frame["call_id"] : "unknown";
       if (
