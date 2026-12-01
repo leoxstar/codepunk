@@ -11,6 +11,7 @@ import type {
 } from "codepunk-core";
 import type { MergeRecord, TaskHandoff, Verdict } from "codepunk-protocol";
 import type { ResumeHint } from "../exit-hint.ts";
+import type { TerminalResumeReporter } from "../terminal-resume.ts";
 import type { TuiApprovalChannel } from "./approval/channel.ts";
 import type { TuiQuestionChannel } from "./approval/question-channel.ts";
 
@@ -48,6 +49,8 @@ export interface TuiState {
   replaceRuntime?: (target: TuiSessionTarget) => Promise<TuiRuntimeReplacement>;
   /** Armed on quit; prints the resume command after Pi restores the terminal. */
   resumeHint?: ResumeHint;
+  /** Reports privilege-preserving OSC 7577 resume commands when OSC7577_TOKEN is set. */
+  terminalResume?: TerminalResumeReporter;
   /** In-session prompt draft stack managed by /stash and Alt+S. */
   promptStash?: Array<{ readonly text: string; readonly createdAt: string }>;
   /** Number of active slash commands currently executing against the TUI context. */

@@ -15,6 +15,10 @@ import {
 import { registerFatalCleanup } from "../crash-guard.ts";
 import { CodepunkTerminal } from "../branded-terminal.ts";
 import { ResumeHint } from "../exit-hint.ts";
+import {
+  TerminalResumeReporter,
+  takeProgramResumeToken,
+} from "../terminal-resume.ts";
 import type {
   TuiRuntimeReplacement,
   TuiSessionTarget,
@@ -408,23 +412,12 @@ async function collectStartupDiagnostics(runtime: CodepunkRuntime) {
   ];
 }
 
-export async function runTui(
-  options: CliOptions,
-  initialPrompt?: string,
-): Promise<number> {
-  // The interactive stack is heavy; load it only when a TUI actually starts.
-  const [{ ProcessTerminal }, tui, { BrandedInteractiveMode }] =
-    await loadTuiModules();
-  const isolatedWorktree = await prepareCliWorktree(options.worktree);
-  const effectiveCwd = isolatedWorktree?.cwd ?? process.cwd();
-  const forkedSessionId = await prepareFork(options, effectiveCwd);
-  const selector =
-    forkedSessionId === undefined
-      ? sessionSelector(options.session)
-      : { sessionId: forkedSessionId };
-  const channel = new tui.TuiApprovalChannel();
-  const questionChannel = new tui.TuiQuestionChannel();
-  const state: TuiState = {
+function createInitialTuiState(
+  channel: TuiState["channel"],
+  questionChannel: NonNullable<TuiState["questionChannel"]>,
+  terminalResume: TerminalResumeReporter,
+): TuiState {
+  return {
     runtime: null,
     context: null,
     channel,
@@ -439,7 +432,32 @@ export async function runTui(
     hostCommands: new Set(),
     childHostArgv: [process.execPath, resolveCliEntryPath(import.meta.url)],
     resumeHint: new ResumeHint(),
+    terminalResume,
   };
+}
+
+export async function runTui(
+  options: CliOptions,
+  initialPrompt?: string,
+): Promise<number> {
+  // Capture and strip OSC7577_TOKEN before any child process, hook, or plugin starts.
+  const terminalResume = new TerminalResumeReporter(
+    takeProgramResumeToken(process.env),
+    options,
+  );
+  // The interactive stack is heavy; load it only when a TUI actually starts.
+  const [{ ProcessTerminal }, tui, { BrandedInteractiveMode }] =
+    await loadTuiModules();
+  const isolatedWorktree = await prepareCliWorktree(options.worktree);
+  const effectiveCwd = isolatedWorktree?.cwd ?? process.cwd();
+  const forkedSessionId = await prepareFork(options, effectiveCwd);
+  const selector =
+    forkedSessionId === undefined
+      ? sessionSelector(options.session)
+      : { sessionId: forkedSessionId };
+  const channel = new tui.TuiApprovalChannel();
+  const questionChannel = new tui.TuiQuestionChannel();
+  const state = createInitialTuiState(channel, questionChannel, terminalResume);
   const subagentExecutor = tui.createTuiSubagentExecutor(state);
   // Pi's quit path ends in process.exit, so the hint is written from an exit
   // listener once the shutdown handler has armed it.
@@ -484,6 +502,7 @@ export async function runTui(
     await tui.stopRunningSubagents(state).catch(() => undefined);
     await slot.current?.dispose().catch(() => undefined);
   });
+  const cleanupResumeSignals = terminalResume.installSignalHandlers();
   try {
     const sessionRuntime = await makeSessionRuntime(runtime, {
       switchState,
@@ -511,6 +530,10 @@ export async function runTui(
           replacedState,
           replacedRuntime,
           replacedContext,
+        );
+        terminalResume.report(
+          replacedRuntime.session,
+          replacedRuntime.paths.cwd,
         );
         watchSandboxStatus(replacedState, replacedRuntime, tui);
       },
@@ -544,6 +567,7 @@ export async function runTui(
     await interactive.run();
     return 0;
   } finally {
+    cleanupResumeSignals();
     unregisterCrashCleanup();
     stopWatch();
     await tui.stopRunningSubagents(state);

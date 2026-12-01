@@ -73,6 +73,12 @@ async function handleSessionStart(
     },
   }));
   setupChrome(state, context);
+  if (state.runtime !== null) {
+    state.terminalResume?.report(
+      state.runtime.session,
+      state.runtime.paths.cwd,
+    );
+  }
   if (state.pendingInitialPrompt !== undefined) {
     const pending = state.pendingInitialPrompt;
     state.pendingInitialPrompt = undefined;
@@ -177,6 +183,12 @@ async function handleAgentStart(
 ): Promise<void> {
   state.welcomeDismissed = true;
   state.lastRunId = state.runtime?.host.currentRunId ?? null;
+  if (state.runtime !== null) {
+    state.terminalResume?.report(
+      state.runtime.session,
+      state.runtime.paths.cwd,
+    );
+  }
   context.ui.setTitle(
     `codepunk · session ${state.runtime?.session.sessionId ?? "starting"}`,
   );
@@ -189,6 +201,12 @@ async function handleAgentSettled(
   state: TuiState,
   context: ExtensionContext,
 ): Promise<void> {
+  if (state.runtime !== null) {
+    state.terminalResume?.report(
+      state.runtime.session,
+      state.runtime.paths.cwd,
+    );
+  }
   context.ui.setTitle(
     `codepunk · session ${state.runtime?.session.sessionId ?? "starting"}`,
   );
@@ -217,6 +235,9 @@ async function handleSessionShutdown(
     // never runs. Everything a clean exit needs happens here.
     await stopRunningSubagents(state);
     await persistPiDefaultModel(runtime);
+    if (!state.terminalResume?.hasReceivedTerminationSignal()) {
+      state.terminalResume?.clear();
+    }
     state.resumeHint?.arm(runtime.session);
     // Release the session writer so the next codepunk process can
     // resume immediately instead of waiting for the lock lease.

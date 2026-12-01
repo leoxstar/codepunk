@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -20,6 +21,12 @@ const { ResumeHint, formatResumeHint, resumeCommand, sessionHasConversation } =
   await importSource("packages/cli/src/exit-hint.ts");
 const { matchSessionChoice, resolveResumeTarget, resumeChoiceLabel } =
   await importSource("packages/cli/src/session-resume.ts");
+const { parseCli } = await importSource("packages/cli/src/args/parse.ts");
+const {
+  TerminalResumeReporter,
+  buildTerminalResumeCommand,
+  takeProgramResumeToken,
+} = await importSource("packages/cli/src/terminal-resume.ts");
 
 function session(sessionId, kinds) {
   return { sessionId, allEvents: kinds.map((kind) => ({ kind })) };
@@ -399,4 +406,210 @@ test("W-02: print mode exits promptly without hanging when resuming a stale sess
       "stale session rejection took >= 10s",
     );
   });
+});
+
+test("OSC 7577 buildTerminalResumeCommand preserves restriction flags and round-trips through parseCliArgs", () => {
+  const cwd = path.resolve("/tmp/codepunk-resume-workspace");
+  const extraDir = path.resolve("/tmp/codepunk-extra-dir");
+  const rulesPath = path.resolve("/tmp/codepunk-rules.toml");
+
+  const restricted = parseCli([
+    "--approval",
+    "deny",
+    "--autonomy",
+    "scoped",
+    "--scoped-rules",
+    rulesPath,
+    "--sandbox",
+    "required",
+    "--filesystem",
+    "workspace",
+    "--tools",
+    "read,grep",
+    "--network-allow",
+    "api.example.com",
+    "--network-deny",
+    "bad.example.com",
+    "--no-trust",
+    "--no-skills",
+    "--no-plugins",
+    "--no-mcp",
+    "--memory",
+    "false",
+    "--add-dir",
+    extraDir,
+  ]);
+  const cmd = buildTerminalResumeCommand(
+    restricted,
+    "01KAAAAAAAAAAAAAAAAAAAAAAA",
+    cwd,
+  );
+  assert.equal(cmd.argv[0], "codepunk");
+  assert.equal(cmd.cwd, cwd);
+  const reparsed = parseCli(cmd.argv.slice(1));
+  assert.equal(reparsed.session, "01KAAAAAAAAAAAAAAAAAAAAAAA");
+  assert.equal(reparsed.approval, "deny");
+  assert.equal(reparsed.autonomy, "scoped");
+  assert.equal(reparsed.scopedRules, rulesPath);
+  assert.equal(reparsed.sandbox, "required");
+  assert.equal(reparsed.filesystem, "workspace");
+  assert.deepEqual(reparsed.tools, ["read", "grep"]);
+  assert.deepEqual(reparsed.networkAllow, ["api.example.com"]);
+  assert.deepEqual(reparsed.networkDeny, ["bad.example.com"]);
+  assert.equal(reparsed.trust, "untrusted");
+  assert.equal(reparsed.noSkills, true);
+  assert.equal(reparsed.noPlugins, true);
+  assert.equal(reparsed.noMcp, true);
+  assert.equal(reparsed.memory, false);
+  assert.deepEqual(reparsed.additionalDirs, [extraDir]);
+
+  const readOnlyProfile = parseCli([
+    "--permission-mode",
+    "read-only",
+    "--bare",
+  ]);
+  const readOnlyCmd = buildTerminalResumeCommand(
+    readOnlyProfile,
+    "01KBBBBBBBBBBBBBBBBBBBBBBB",
+    cwd,
+  );
+  assert.deepEqual(readOnlyCmd.argv, [
+    "codepunk",
+    "--session",
+    "01KBBBBBBBBBBBBBBBBBBBBBBB",
+    "--permission-mode",
+    "read-only",
+    "--bare",
+  ]);
+  const reparsedReadOnly = parseCli(readOnlyCmd.argv.slice(1));
+  assert.equal(reparsedReadOnly.permissionMode, "read-only");
+  assert.equal(reparsedReadOnly.bare, true);
+});
+
+test("OSC 7577 buildTerminalResumeCommand never emits privilege-widening flags", () => {
+  const cwd = path.resolve("/tmp/codepunk-resume-safe");
+  const wideningInvocations = [
+    ["--dangerously-bypass-approvals-and-sandbox"],
+    [
+      "--permission-mode",
+      "full-access",
+      "--dangerously-bypass-approvals-and-sandbox",
+    ],
+    ["--permission-mode", "auto"],
+    ["--permission-mode", "auto-approve"],
+    [
+      "--approval",
+      "allow",
+      "--sandbox",
+      "uncovered",
+      "--allow-unsandboxed-shell",
+    ],
+    ["--approval", "auto"],
+    ["--trust", "--allow-plugins"],
+    ["--trust-resources", "config,policy,skills"],
+    ["--filesystem", "full", "--dangerously-bypass-approvals-and-sandbox"],
+  ];
+  const forbiddenFlags = new Set([
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--allow-unsandboxed-shell",
+    "--allow-plugins",
+    "--trust",
+    "--trust-resources",
+  ]);
+  for (const args of wideningInvocations) {
+    const parsed = parseCli(args);
+    const cmd = buildTerminalResumeCommand(
+      parsed,
+      "01KCCCCCCCCCCCCCCCCCCCCCCC",
+      cwd,
+    );
+    for (const token of cmd.argv) {
+      assert.ok(
+        !forbiddenFlags.has(token),
+        `forbidden privilege-widening flag ${token} emitted for ${args.join(" ")}`,
+      );
+    }
+    const reparsed = parseCli(cmd.argv.slice(1));
+    assert.equal(reparsed.dangerouslyBypass, false);
+    assert.equal(reparsed.allowUnsandboxedShell, false);
+    assert.equal(reparsed.allowPlugins, false);
+    assert.notEqual(reparsed.trust, "trusted");
+    assert.equal(reparsed.trustResources, undefined);
+    assert.notEqual(reparsed.permissionMode, "full-access");
+    assert.notEqual(reparsed.permissionMode, "auto");
+    assert.notEqual(reparsed.permissionMode, "auto-approve");
+    assert.notEqual(reparsed.approval, "allow");
+    assert.notEqual(reparsed.approval, "auto");
+    assert.notEqual(reparsed.sandbox, "uncovered");
+    assert.notEqual(reparsed.filesystem, "full");
+  }
+});
+
+test("OSC 7577 TerminalResumeReporter authenticates reports, strips env token, deduplicates, and clears", () => {
+  const env = { OSC7577_TOKEN: "secret-terminal-token" };
+  const token = takeProgramResumeToken(env);
+  assert.equal(token, "secret-terminal-token");
+  assert.equal("OSC7577_TOKEN" in env, false);
+
+  const out = fakeOutput({ isTTY: true });
+  const options = parseCli(["--permission-mode", "read-only"]);
+  const reporter = new TerminalResumeReporter(token, options, {
+    output: out.output,
+    pid: 4242,
+    nowSeconds: () => 1_700_000_000,
+  });
+  const cwd = path.resolve("/tmp/codepunk-osc7577");
+
+  // Empty sessions produce no report.
+  reporter.report(
+    session("01KAAAAAAAAAAAAAAAAAAAAAAA", ["trust/decision"]),
+    cwd,
+  );
+  assert.equal(out.writes.length, 0);
+
+  // First conversation event reports a valid MAC-authenticated OSC 7577 frame.
+  reporter.report(
+    session("01KAAAAAAAAAAAAAAAAAAAAAAA", ["trust/decision", "user/input"]),
+    cwd,
+  );
+  assert.equal(out.writes.length, 1);
+  const frame = out.writes[0];
+  const match = frame.match(/^\u001b\]7577;(.+):mac=([0-9a-f]{64})\u001b\\$/u);
+  assert.ok(match, `unexpected OSC 7577 frame: ${JSON.stringify(frame)}`);
+  const [, body, mac] = match;
+  const expectedMac = createHash("sha256")
+    .update(`${body}:${token}`, "utf8")
+    .digest("hex");
+  assert.equal(mac, expectedMac);
+  assert.match(body, /^pid=4242:time=1700000000:argv=[^:]+:cwd=[^:]+$/u);
+
+  // Duplicate report is skipped; reportAgain re-emits after SIGCONT.
+  reporter.report(session("01KAAAAAAAAAAAAAAAAAAAAAAA", ["user/input"]), cwd);
+  assert.equal(out.writes.length, 1);
+  reporter.reportAgain();
+  assert.equal(out.writes.length, 2);
+
+  // Control characters in session id clear rather than keeping a stale command.
+  reporter.report(session("bad\x1bsession", ["user/input"]), cwd);
+  assert.equal(out.writes.length, 3);
+  assert.match(out.writes[2], /clear=1/u);
+
+  // Re-report then clear on user quit.
+  reporter.report(session("01KAAAAAAAAAAAAAAAAAAAAAAA", ["user/input"]), cwd);
+  assert.equal(out.writes.length, 4);
+  reporter.clear();
+  assert.equal(out.writes.length, 5);
+  assert.match(out.writes[4], /clear=1/u);
+  reporter.clear();
+  assert.equal(out.writes.length, 5);
+
+  // Non-TTY output stays completely silent.
+  const nonTty = fakeOutput({ isTTY: false });
+  const silent = new TerminalResumeReporter(token, options, {
+    output: nonTty.output,
+    pid: 4242,
+    nowSeconds: () => 1_700_000_000,
+  });
+  silent.report(session("01KAAAAAAAAAAAAAAAAAAAAAAA", ["user/input"]), cwd);
+  assert.equal(nonTty.writes.length, 0);
 });
