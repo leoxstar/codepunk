@@ -1061,3 +1061,63 @@ test("runTrackedTuiCommand blocks waitForIdleTuiCommands across overlapping comm
   assert.equal(idleResolved, true);
   assert.equal(state.activeCommandCount, 0);
 });
+
+test("TuiApprovalChannel and TuiQuestionChannel forward OSC 7501 blockedKind", async () => {
+  const { TuiApprovalChannel } = await importSource(
+    "packages/cli/src/tui/approval/channel.ts",
+  );
+  const { TuiQuestionChannel } = await importSource(
+    "packages/cli/src/tui/approval/question-channel.ts",
+  );
+
+  const selectOpts = [];
+  const inputOpts = [];
+  const approvalChannel = new TuiApprovalChannel(true);
+  approvalChannel.attach({
+    ui: {
+      select: async (_title, _options, opts) => {
+        selectOpts.push(opts);
+        return "Deny with guidance";
+      },
+      input: async (_title, _placeholder, opts) => {
+        inputOpts.push(opts);
+        return "use safer command";
+      },
+      notify: () => {},
+    },
+  });
+  const approvalAnswer = await approvalChannel.ask({
+    request_id: "req-blocked-kind",
+    channel_id: "codepunk-tui",
+    nonce_sha256: `sha256:${"a".repeat(64)}`,
+    worker_id: "main",
+    session_id: "sess-1",
+    tool_call_id: "call-1",
+    tool: "bash",
+    summary: "bash rm -rf tmp",
+    reason: "needs confirmation",
+  });
+  assert.equal(approvalAnswer?.answer, "deny");
+  assert.equal(selectOpts[0]?.blockedKind, "permission");
+  assert.equal(inputOpts[0]?.blockedKind, "permission");
+
+  const questionSelectOpts = [];
+  const questionChannel = new TuiQuestionChannel(true);
+  questionChannel.attach({
+    ui: {
+      select: async (_title, options, opts) => {
+        questionSelectOpts.push(opts);
+        return options[0];
+      },
+      input: async () => "",
+      notify: () => {},
+    },
+  });
+  const questionAnswer = await questionChannel.ask({
+    question: "Pick a target",
+    options: [{ label: "Alpha" }, { label: "Beta" }],
+    allowFreeform: false,
+  });
+  assert.equal(questionAnswer?.selectedLabel, "Alpha");
+  assert.equal(questionSelectOpts[0]?.blockedKind, "question");
+});

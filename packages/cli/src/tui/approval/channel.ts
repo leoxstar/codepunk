@@ -164,6 +164,7 @@ export class TuiApprovalChannel implements ApprovalChannel {
               await ui.input(
                 "Denial guidance (optional)",
                 "Tell the model what to do instead",
+                { blockedKind: "permission" },
               )
             )?.trim()
           : undefined;
@@ -209,7 +210,9 @@ export class TuiApprovalChannel implements ApprovalChannel {
       ? formatApproval(request)
       : `${formatApproval(request)}\n\nworkspace is untrusted; session approval stays in memory, persistent rules need /trust grant.`;
     while (true) {
-      const selected = await ui.select(prompt, options);
+      const selected = await ui.select(prompt, options, {
+        blockedKind: "permission",
+      });
       const choice = choices.find((candidate) => candidate.label === selected);
       if (choice === undefined || choice.decision === "deny") {
         return this.resolveChoice(request, choice ?? null);
@@ -218,10 +221,11 @@ export class TuiApprovalChannel implements ApprovalChannel {
         if (!this.workspaceTrusted) {
           return this.answer(request, "deny", "once");
         }
-        const confirmed = await ui.select(persistentApprovalPreview(request), [
-          PERSIST_APPROVAL,
-          PERSIST_BACK,
-        ]);
+        const confirmed = await ui.select(
+          persistentApprovalPreview(request),
+          [PERSIST_APPROVAL, PERSIST_BACK],
+          { blockedKind: "permission" },
+        );
         if (confirmed === PERSIST_BACK) {
           continue;
         }

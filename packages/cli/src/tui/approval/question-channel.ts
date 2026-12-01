@@ -60,7 +60,9 @@ export class TuiQuestionChannel implements AskUserChannel {
       ),
       ...(request.allowFreeform ? ["Other (type custom answer)…"] : []),
     ];
-    const selected = await ui.select(request.question, labels);
+    const selected = await ui.select(request.question, labels, {
+      blockedKind: "question",
+    });
     if (selected === undefined) {
       return {
         cancelled: true,
@@ -72,7 +74,9 @@ export class TuiQuestionChannel implements AskUserChannel {
     const index = labels.indexOf(selected);
     if (request.allowFreeform && index === request.options.length) {
       const text = (
-        await ui.input(request.question, "Type your answer")
+        await ui.input(request.question, "Type your answer", {
+          blockedKind: "question",
+        })
       )?.trim();
       if (text === undefined || text.length === 0) {
         return {
