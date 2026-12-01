@@ -565,7 +565,8 @@ export class SessionStore {
   private events: SessionEvent[];
   private meta: SessionMeta;
   private writer: SessionWriter | null = null;
-  private appendTail: Promise<void> = Promise.resolve();
+  private writerFailure: Error | null = null;
+  private writeTail: Promise<void> = Promise.resolve();
   private readonly now: () => Date;
   private readonly heartbeatMs: number;
   private readonly leaseMs: number;
@@ -686,7 +687,6 @@ export class SessionStore {
         log_seq: loaded.events.length,
         state_covers_seq: 0,
       };
-      await writeJsonAtomic(paths.metaPath, meta);
     } else {
       const validation = validateSchema(SessionMetaSchema, metaValue);
       if (!validation.ok) {
@@ -714,31 +714,41 @@ export class SessionStore {
   }
 
   get hasWriter(): boolean {
-    return this.writer !== null;
+    return this.writer !== null && this.writerFailure === null;
   }
 
-  async append(
-    kind: SessionEvent["kind"],
-    data: unknown,
-  ): Promise<SessionEvent> {
-    const operation = this.appendTail.then(
-      () => this.appendSerialized(kind, data),
-      () => this.appendSerialized(kind, data),
-    );
-    this.appendTail = operation.then(
+  private assertWriterLive(action: string): void {
+    if (this.writer === null) {
+      throw new SessionLockedError(`${action} requires the writer lock`);
+    }
+    if (this.writerFailure !== null) {
+      throw new SessionLockedError(
+        `${action} refused: session writer lock was lost (${this.writerFailure.message})`,
+      );
+    }
+  }
+
+  private enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+    const operation = this.writeTail.then(task, task);
+    this.writeTail = operation.then(
       () => undefined,
       () => undefined,
     );
     return operation;
   }
 
+  async append(
+    kind: SessionEvent["kind"],
+    data: unknown,
+  ): Promise<SessionEvent> {
+    return this.enqueueWrite(() => this.appendSerialized(kind, data));
+  }
+
   private async appendSerialized(
     kind: SessionEvent["kind"],
     data: unknown,
   ): Promise<SessionEvent> {
-    if (this.writer === null) {
-      throw new SessionLockedError("session append requires the writer lock");
-    }
+    this.assertWriterLive("session append");
     const previousMeta = this.meta;
     const previousSize = (await fs.stat(this.paths.logPath)).size;
     const event = {
@@ -874,10 +884,12 @@ export class SessionStore {
         }
         if (this.writer === writer) {
           this.writer = null;
+          this.writerFailure = null;
         }
       },
     };
     this.writer = writer;
+    this.writerFailure = null;
     heartbeatTimer = setInterval(() => {
       if (heartbeatFailure !== null || released) {
         return;
@@ -885,13 +897,28 @@ export class SessionStore {
       void writer.heartbeat().catch((error: unknown) => {
         heartbeatFailure =
           error instanceof Error ? error : new Error(String(error));
+        if (this.writer === writer) {
+          this.writerFailure = heartbeatFailure;
+        }
+        if (heartbeatTimer !== null) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
       });
     }, this.heartbeatMs);
     heartbeatTimer.unref();
     return writer;
   }
 
-  private async recoverStaleLock(stale: SessionLockRecord): Promise<void> {
+  private async recoverStaleLock(
+    stale: SessionLockRecord,
+    attempt = 0,
+  ): Promise<void> {
+    if (attempt >= 3) {
+      throw new SessionLockedError(
+        "session lock recovery is contended; retry later",
+      );
+    }
     const recoveryPath = this.paths.recoveryPath;
     const nonce = randomUUID();
     const recovery: LockRecoveryRecord = {
@@ -923,7 +950,7 @@ export class SessionStore {
         );
       }
       await removeIfNonce(recoveryPath, existing.nonce);
-      return this.recoverStaleLock(stale);
+      return this.recoverStaleLock(stale, attempt + 1);
     }
     try {
       const current = await readLock(this.paths.lockPath);
@@ -950,9 +977,17 @@ export class SessionStore {
     branch: unknown[],
     tree?: AgentStateTree,
   ): Promise<AgentState> {
-    if (this.writer === null) {
-      throw new SessionLockedError("agent-state save requires the writer lock");
-    }
+    return this.enqueueWrite(() =>
+      this.saveAgentStateSerialized(header, branch, tree),
+    );
+  }
+
+  private async saveAgentStateSerialized(
+    header: unknown,
+    branch: unknown[],
+    tree?: AgentStateTree,
+  ): Promise<AgentState> {
+    this.assertWriterLive("agent-state save");
     if (tree !== undefined) {
       const entryIds = new Set<string>();
       for (const entry of tree.entries) {
@@ -1112,15 +1147,25 @@ export class SessionStore {
       );
     }
     const metaValue = await readJsonFile<unknown>(this.paths.metaPath);
-    if (metaValue === null) {
-      throw new SessionCorruptError("session meta is missing");
-    }
-    const validation = validateSchema(SessionMetaSchema, metaValue);
-    if (!validation.ok) {
-      throw new SessionCorruptError("session meta is invalid");
-    }
-    const meta = metaValue as SessionMeta;
     const lastSeq = loaded.events.at(-1)?.seq ?? 0;
+    let meta: SessionMeta;
+    if (metaValue === null) {
+      meta = {
+        version: 1,
+        updated_at: timestamp(this.now),
+        title: null,
+        pinned: false,
+        decision_ref: null,
+        log_seq: lastSeq,
+        state_covers_seq: 0,
+      };
+    } else {
+      const validation = validateSchema(SessionMetaSchema, metaValue);
+      if (!validation.ok) {
+        throw new SessionCorruptError("session meta is invalid");
+      }
+      meta = metaValue as SessionMeta;
+    }
     if (meta.log_seq > lastSeq) {
       throw new SessionCorruptError(
         "session meta log_seq is ahead of the session log",
@@ -1138,26 +1183,28 @@ export class SessionStore {
   }
 
   async writeMeta(meta: Partial<SessionMeta>): Promise<void> {
-    if (this.writer === null) {
-      throw new SessionLockedError(
-        "session meta write requires the writer lock",
-      );
-    }
-    this.meta = {
-      ...this.meta,
-      ...meta,
-      version: 1,
-      updated_at: timestamp(this.now),
-    };
-    const validation = validateSchema(SessionMetaSchema, this.meta);
-    if (!validation.ok) {
-      throw new SessionError("cannot write invalid session meta");
-    }
-    await writeJsonAtomic(this.paths.metaPath, this.meta);
+    return this.enqueueWrite(async () => {
+      this.assertWriterLive("session meta write");
+      const nextMeta: SessionMeta = {
+        ...this.meta,
+        ...meta,
+        version: 1,
+        updated_at: timestamp(this.now),
+      };
+      const validation = validateSchema(SessionMetaSchema, nextMeta);
+      if (!validation.ok) {
+        throw new SessionError("cannot write invalid session meta");
+      }
+      await writeJsonAtomic(this.paths.metaPath, nextMeta);
+      this.meta = nextMeta;
+    });
   }
 
   async writeRawLog(content: string): Promise<void> {
-    await atomicWriteFile(this.paths.logPath, content);
+    return this.enqueueWrite(async () => {
+      this.assertWriterLive("session raw log write");
+      await atomicWriteFile(this.paths.logPath, content);
+    });
   }
 
   get heartbeatMsValue(): number {

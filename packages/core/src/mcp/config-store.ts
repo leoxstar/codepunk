@@ -2,6 +2,11 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { validateMcpServerConfig } from "@earendil-works/pi-mcp";
 import { parseToml, TomlError, type TomlTable } from "../config/toml.ts";
+import {
+  CLAIM_LOCK_STALE_MS,
+  CLAIM_LOCK_TIMEOUT_MS,
+  withClaimFileLock,
+} from "../platform/file-lock.ts";
 import { atomicWriteFile } from "../platform/fs.ts";
 import { isInsidePath, normalizeAbsolute } from "../platform/path.ts";
 import type { ProjectPaths } from "../platform/paths.ts";
@@ -784,28 +789,50 @@ function validateWrittenConfig(
   return parseServers(parsed, paths);
 }
 
+async function withMcpConfigLock<T>(
+  paths: ProjectPaths,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const configPath = path.join(paths.home, "mcp.toml");
+  return withClaimFileLock(
+    {
+      lockDir: `${configPath}.lock.d`,
+      timeoutMs: CLAIM_LOCK_TIMEOUT_MS,
+      staleMs: CLAIM_LOCK_STALE_MS,
+      busyError: () =>
+        new McpError(
+          "mcp.config_locked",
+          "MCP configuration is locked by another process",
+        ),
+    },
+    operation,
+  );
+}
+
 export async function writeMcpServer(
   paths: ProjectPaths,
   input: McpServerInput,
   options: { force?: boolean } = {},
 ): Promise<string> {
   const normalized = normalizeMcpServerInput(paths, input);
-  const document = await readMcpConfigDocument(paths);
-  const existing = document.servers.find(
-    (server) => server.name === normalized.name,
-  );
-  if (existing !== undefined && options.force !== true) {
-    throw new McpError(
-      "mcp.already_exists",
-      `MCP server ${normalized.name} already exists; pass --force to replace it`,
+  return withMcpConfigLock(paths, async () => {
+    const document = await readMcpConfigDocument(paths);
+    const existing = document.servers.find(
+      (server) => server.name === normalized.name,
     );
-  }
-  const prefix = removeMcpServerBlocks(document.content, normalized.name);
-  const block = serializeMcpServer(normalized);
-  const content = `${prefix}${prefix.length === 0 ? "" : "\n"}${block}`;
-  validateWrittenConfig(paths, content);
-  await atomicWriteFile(document.path, content, 0o600);
-  return document.path;
+    if (existing !== undefined && options.force !== true) {
+      throw new McpError(
+        "mcp.already_exists",
+        `MCP server ${normalized.name} already exists; pass --force to replace it`,
+      );
+    }
+    const prefix = removeMcpServerBlocks(document.content, normalized.name);
+    const block = serializeMcpServer(normalized);
+    const content = `${prefix}${prefix.length === 0 ? "" : "\n"}${block}`;
+    validateWrittenConfig(paths, content);
+    await atomicWriteFile(document.path, content, 0o600);
+    return document.path;
+  });
 }
 
 export async function removeMcpServer(
@@ -818,12 +845,17 @@ export async function removeMcpServer(
       `server name must match ${SERVER_NAME.source}`,
     );
   }
-  const document = await readMcpConfigDocument(paths);
-  if (!document.servers.some((server) => server.name === name)) {
-    throw new McpError("mcp.not_found", `MCP server ${name} is not configured`);
-  }
-  const content = removeMcpServerBlocks(document.content, name);
-  validateWrittenConfig(paths, content);
-  await atomicWriteFile(document.path, content, 0o600);
-  return document.path;
+  return withMcpConfigLock(paths, async () => {
+    const document = await readMcpConfigDocument(paths);
+    if (!document.servers.some((server) => server.name === name)) {
+      throw new McpError(
+        "mcp.not_found",
+        `MCP server ${name} is not configured`,
+      );
+    }
+    const content = removeMcpServerBlocks(document.content, name);
+    validateWrittenConfig(paths, content);
+    await atomicWriteFile(document.path, content, 0o600);
+    return document.path;
+  });
 }

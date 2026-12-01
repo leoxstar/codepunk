@@ -1,5 +1,4 @@
 import { promises as fs } from "node:fs";
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { SessionEvent } from "codepunk-protocol";
 import type { CodepunkConfig, ThinkingLevel } from "../config/index.ts";
@@ -15,7 +14,11 @@ import {
   sha256Text,
   sha256Value,
 } from "../platform/hash.ts";
-import { ensurePrivateDir } from "../platform/fs.ts";
+import {
+  appendFileSynced,
+  atomicWriteFile,
+  ensurePrivateDir,
+} from "../platform/fs.ts";
 import { withClaimFileLock } from "../platform/file-lock.ts";
 import type { ProjectPaths } from "../platform/paths.ts";
 import {
@@ -57,6 +60,8 @@ const TOOL_NAMES = new Set([
   "subagent",
   "plan",
   "todo",
+  "lsp_query",
+  "tool_search",
 ]);
 
 export class ProductPresetError extends Error {
@@ -799,7 +804,7 @@ export class SideTaskQueue {
         throw error;
       });
     if (currentSize + lineBytes <= MAX_SIDE_QUEUE_BYTES) {
-      await fs.appendFile(this.filePath, line, { mode: 0o600 });
+      await appendFileSynced(this.filePath, line, 0o600);
       return;
     }
     const retained = await this.compact(record);
@@ -859,27 +864,7 @@ export class SideTaskQueue {
   }
 
   private async writeSnapshot(payload: string): Promise<void> {
-    const temporary = path.join(
-      path.dirname(this.filePath),
-      `.${path.basename(this.filePath)}.${randomUUID()}.tmp`,
-    );
-    let handle;
-    try {
-      handle = await fs.open(temporary, "wx", 0o600);
-      await handle.writeFile(payload, "utf8");
-      await handle.sync();
-    } catch (error) {
-      await handle?.close().catch(() => undefined);
-      await fs.unlink(temporary).catch(() => undefined);
-      throw error;
-    }
-    await handle.close();
-    try {
-      await fs.rename(temporary, this.filePath);
-    } catch (error) {
-      await fs.unlink(temporary).catch(() => undefined);
-      throw error;
-    }
+    await atomicWriteFile(this.filePath, payload, 0o600);
   }
 
   async enqueue(

@@ -16,7 +16,10 @@ import {
 import { evidenceRecordHash, readEvidenceFile } from "../evidence/index.ts";
 import { createTaskSpec } from "../delivery/spec.ts";
 import { gitText, statusOutsideCodepunk } from "../delivery/git.ts";
-import { createDetachedWorktree } from "../delivery/worktree.ts";
+import {
+  createDetachedWorktree,
+  discardWorktree,
+} from "../delivery/worktree.ts";
 import { ensurePrivateDir } from "../platform/fs.ts";
 import { createUlid } from "../platform/hash.ts";
 import {
@@ -715,7 +718,17 @@ async function runChild(
     codepunkHome,
     options.additionalDirs ?? [],
   );
-  await assertChildSessionUnused(paths, childSessionIdValue);
+  try {
+    await assertChildSessionUnused(paths, childSessionIdValue);
+  } catch (error) {
+    if (worktreePath !== null) {
+      await discardWorktree({
+        repoRoot: parentProject.deliveryRoot,
+        worktree: worktreePath,
+      }).catch(() => undefined);
+    }
+    throw error;
+  }
   const taskBudget =
     options.budget === undefined
       ? undefined
@@ -978,6 +991,17 @@ async function runChild(
               budgetFailure =
                 error instanceof Error ? error : new Error(String(error));
               child.kill("SIGTERM");
+              const killTimer = setTimeout(() => {
+                if (child.exitCode === null && child.signalCode === null) {
+                  try {
+                    child.kill("SIGKILL");
+                  } catch {
+                    // Process already exited.
+                  }
+                }
+              }, 3_000);
+              killTimer.unref();
+              child.once("close", () => clearTimeout(killTimer));
             }
           }
           if (event.type === "tool_execution_end") {

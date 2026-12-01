@@ -141,6 +141,7 @@ interface ManagedTask {
   claim: ClaimRecord | null;
   env: NodeJS.ProcessEnv;
   leaseTimer: NodeJS.Timeout | null;
+  persistTail: Promise<void>;
   done: Promise<void>;
   resolveDone: () => void;
   finalized: boolean;
@@ -455,7 +456,8 @@ export class BackgroundTaskManager {
       } catch {
         continue;
       }
-      if (isActive(snapshot.status)) {
+      const wasActive = isActive(snapshot.status);
+      if (wasActive) {
         snapshot.status = "failed";
         snapshot.ended_at = this.now().toISOString();
         snapshot.error ??=
@@ -484,6 +486,7 @@ export class BackgroundTaskManager {
         claim: snapshot.claim,
         env: { ...process.env },
         leaseTimer: null,
+        persistTail: Promise.resolve(),
         done: Promise.resolve(),
         resolveDone: () => undefined,
         finalized: true,
@@ -491,6 +494,10 @@ export class BackgroundTaskManager {
         stopFailed: false,
         logOverflow: false,
       };
+      if (wasActive) {
+        await this.releaseClaim(task);
+        await this.persist(task);
+      }
       this.tasks.set(entry.name, task);
     }
   }
@@ -583,6 +590,7 @@ export class BackgroundTaskManager {
       claim: null,
       env: { ...process.env, ...spec.env },
       leaseTimer: null,
+      persistTail: Promise.resolve(),
       done: done.promise,
       resolveDone: done.resolve,
       finalized: false,
@@ -670,12 +678,18 @@ export class BackgroundTaskManager {
     }
     task.snapshot.steering.push(message);
     if (task.snapshot.status === "running") {
+      const removeQueued = (): void => {
+        const index = task.snapshot.steering.indexOf(message);
+        if (index !== -1) {
+          task.snapshot.steering.splice(index, 1);
+        }
+      };
       if (task.child === null || task.child.stdin.destroyed) {
-        task.snapshot.steering.pop();
+        removeQueued();
         await this.failSteering(task, "background process stdin is closed");
       }
       await this.deliverSteering(task, message);
-      task.snapshot.steering.pop();
+      removeQueued();
       task.snapshot.steering_history.push(message);
     }
     await this.appendEvidence(task, {
@@ -683,7 +697,7 @@ export class BackgroundTaskManager {
       decision: "allow",
       message: `steering bytes=${Buffer.byteLength(message)}`,
     });
-    void this.persist(task);
+    await this.persist(task);
     return cloneSnapshot(task.snapshot);
   }
 
@@ -862,6 +876,7 @@ export class BackgroundTaskManager {
       claim: null,
       env: { ...process.env, ...spec.env },
       leaseTimer: null,
+      persistTail: Promise.resolve(),
       done: Promise.resolve(),
       resolveDone: () => undefined,
       finalized: true,
@@ -1083,24 +1098,43 @@ export class BackgroundTaskManager {
   }
 
   private startLeaseHeartbeat(task: ManagedTask): void {
-    const claim = task.claim;
-    if (claim === null) {
+    this.stopLeaseHeartbeat(task);
+    const initialClaim = task.claim;
+    if (initialClaim === null || task.finalized) {
       return;
     }
     const interval = Math.max(
       10,
       Math.floor(
-        (Date.parse(claim.expires_at) - Date.parse(claim.renewed_at)) / 3,
+        (Date.parse(initialClaim.expires_at) -
+          Date.parse(initialClaim.renewed_at)) /
+          3,
       ),
     );
+    let renewing = false;
     task.leaseTimer = setInterval(() => {
+      if (task.finalized || task.claim === null) {
+        this.stopLeaseHeartbeat(task);
+        return;
+      }
+      if (renewing) {
+        return;
+      }
+      const activeClaim = task.claim;
+      renewing = true;
       void this.claimStore
-        .renew(claim)
+        .renew(activeClaim)
         .then((renewed) => {
+          if (task.finalized) {
+            return;
+          }
           task.claim = renewed;
           task.snapshot.claim = renewed;
         })
         .catch((error: unknown) => {
+          if (task.finalized) {
+            return;
+          }
           task.snapshot.error =
             error instanceof ClaimStaleError
               ? "background lease was lost"
@@ -1111,6 +1145,9 @@ export class BackgroundTaskManager {
           if (pid !== null) {
             this.signalGroup(pid, "SIGKILL");
           }
+        })
+        .finally(() => {
+          renewing = false;
         });
     }, interval);
     task.leaseTimer.unref();
@@ -1255,10 +1292,18 @@ export class BackgroundTaskManager {
   }
 
   private async persist(task: ManagedTask): Promise<void> {
-    await atomicWriteFile(
-      task.recordPath,
-      `${JSON.stringify(task.snapshot, null, 2)}\n`,
+    const write = async (): Promise<void> => {
+      await atomicWriteFile(
+        task.recordPath,
+        `${JSON.stringify(task.snapshot, null, 2)}\n`,
+      );
+    };
+    const operation = task.persistTail.then(write, write);
+    task.persistTail = operation.then(
+      () => undefined,
+      () => undefined,
     );
+    return operation;
   }
 
   private async appendEvidence(

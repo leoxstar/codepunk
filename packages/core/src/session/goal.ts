@@ -69,7 +69,7 @@ export class GoalController {
 
   async set(objective: string): Promise<SessionEvent> {
     return enqueueGoalOperation(this.#store, async () => {
-      const previous = latestGoalEvent(this.#store.allEvents);
+      const previous = projectGoalEvents(this.#store.allEvents);
       if (previous !== null && previous.data.action !== "clear") {
         throw new GoalTransitionError(
           "goal set requires no active or paused goal",
@@ -155,7 +155,7 @@ export class GoalController {
     return appendGoalEventSerialized(this.#store, {
       action,
       previous_sha256:
-        latestGoalEvent(this.#store.allEvents)?.data.event_sha256 ?? null,
+        projectGoalEvents(this.#store.allEvents)?.data.event_sha256 ?? null,
       goal,
     });
   }
@@ -174,7 +174,7 @@ async function appendGoalEventSerialized(
   store: SessionStore,
   event: Omit<GoalEventData, "event_sha256">,
 ): Promise<SessionEvent> {
-  const previous = latestGoalEvent(store.allEvents);
+  const previous = projectGoalEvents(store.allEvents);
   const data = withEventHash(event);
   validateChain(previous, data);
   return store.append("goal/update", data);
@@ -216,19 +216,6 @@ function withEventHash(
 }
 
 function projectGoalEvents(events: readonly SessionEvent[]): GoalRecord | null {
-  let previous: GoalRecord | null = null;
-  for (const event of events) {
-    if (event.kind !== "goal/update") {
-      continue;
-    }
-    const data = validateGoalData(event);
-    validateChain(previous, data);
-    previous = { action: data.action, data };
-  }
-  return previous;
-}
-
-function latestGoalEvent(events: readonly SessionEvent[]): GoalRecord | null {
   let previous: GoalRecord | null = null;
   for (const event of events) {
     if (event.kind !== "goal/update") {

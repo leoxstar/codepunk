@@ -74,3 +74,18 @@ test("release and live assertion never authorize a stale claim", async () => {
     assert.equal(next.fence, 2);
   });
 });
+
+test("concurrent acquires serialize via claim-file lock without duplicate fences", async () => {
+  await withTempDirectory("codepunk-claim-concurrent-", async (root) => {
+    const { paths } = await makeProject(root);
+    const store = new core.ClaimStore({ paths, leaseMs: 30_000 });
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        store.acquire(`TASK-${index}`, `worker-${index}`),
+      ),
+    );
+    const fences = results.map((entry) => entry.fence).sort((a, b) => a - b);
+    assert.deepEqual(fences, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.equal(await store.nextFence(), 10);
+  });
+});

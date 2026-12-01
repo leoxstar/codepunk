@@ -1285,3 +1285,47 @@ test("session search can scan every project with a global limit", async () => {
     assert.match(core.formatSessionSearch(empty), /No matches/u);
   });
 });
+
+test("SessionStore rejects writes after heartbeat lock loss and keeps meta clean on validation failure", async () => {
+  await withTempDirectory(async (rootDir) => {
+    const store = await core.SessionStore.create({
+      rootDir,
+      cwd: rootDir,
+      projectId: "proj-lock-loss",
+      heartbeatMs: 25,
+      leaseMs: 5_000,
+    });
+    const writer = await store.acquireWriter();
+    try {
+      const beforeMeta = { ...store.metadata };
+      await assert.rejects(
+        () => store.writeMeta({ log_seq: -1 }),
+        /cannot write invalid session meta/u,
+      );
+      assert.deepEqual(store.metadata, beforeMeta);
+
+      // Replace the lock file with a different owner's nonce so the next heartbeat fails.
+      const stolen = {
+        pid: process.pid,
+        host: "other-host",
+        started_at: new Date().toISOString(),
+        heartbeat_at: new Date().toISOString(),
+        nonce: "stolen-nonce",
+      };
+      await writeFile(store.lockPath, `${JSON.stringify(stolen)}\n`, "utf8");
+      await new Promise((resolve) => setTimeout(resolve, 90));
+
+      assert.equal(store.hasWriter, false);
+      await assert.rejects(
+        () => store.append("turn/start", { run_id: "run-after-loss" }),
+        (error) => error instanceof core.SessionLockedError,
+      );
+      await assert.rejects(
+        () => store.writeMeta({ pinned: true }),
+        (error) => error instanceof core.SessionLockedError,
+      );
+    } finally {
+      await writer.release();
+    }
+  });
+});

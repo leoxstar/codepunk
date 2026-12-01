@@ -45,6 +45,7 @@ interface SessionCandidate {
   pinned: boolean;
   decisionRef: string | null;
   lock: SessionLockRecord | null;
+  lockError: string | null;
 }
 
 interface EvidenceCandidate {
@@ -77,9 +78,15 @@ async function loadSessionCandidates(
     } catch {
       // Metadata is recoverable; header time is enough for retention.
     }
-    const lock = await readLock(path.join(entry.path, "session.lock")).catch(
-      () => null,
-    );
+    let lock: SessionLockRecord | null = null;
+    let lockError: string | null = null;
+    try {
+      lock = await readLock(path.join(entry.path, "session.lock"));
+    } catch (error) {
+      lockError = `session lock is unreadable or corrupt (${
+        error instanceof Error ? error.message : String(error)
+      })`;
+    }
     output.push({
       id: entry.sessionId,
       dir: entry.path,
@@ -88,6 +95,7 @@ async function loadSessionCandidates(
       decisionRef:
         typeof meta.decision_ref === "string" ? meta.decision_ref : null,
       lock,
+      lockError,
     });
   }
   return output.sort((left, right) => left.createdAt - right.createdAt);
@@ -294,8 +302,8 @@ export async function planRetention(
   });
   for (const [index, reason] of sessionCandidates) {
     const session = sessions[index]!;
-    let blocked: string | null = null;
-    if (session.lock !== null) {
+    let blocked: string | null = session.lockError;
+    if (blocked === null && session.lock !== null) {
       blocked = staleLockReason(session.lock, now, config.leaseMs);
     }
     actions.push({
@@ -397,7 +405,15 @@ export async function planRetention(
               : path.join(paths.home, "logs");
       if (action.kind === "session" && action.blocked === null) {
         const lockPath = path.join(action.path, "session.lock");
-        const lock = await readLock(lockPath).catch(() => null);
+        let lock: SessionLockRecord | null;
+        try {
+          lock = await readLock(lockPath);
+        } catch (error) {
+          action.blocked = `session lock is unreadable or corrupt (${
+            error instanceof Error ? error.message : String(error)
+          })`;
+          continue;
+        }
         if (lock !== null) {
           const reason = staleLockReason(lock, now, config.leaseMs);
           if (reason !== null) {

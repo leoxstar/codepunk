@@ -1165,6 +1165,7 @@ async function createRuntimeInner(
         hookFailure = error;
       }
       await pluginState.current.close().catch(() => undefined);
+      await mcpReady.catch(() => undefined);
       await mcp.close();
       autonomy.revoke();
       await host

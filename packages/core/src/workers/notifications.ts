@@ -5,6 +5,11 @@ import {
   validateSchema,
   type Notification,
 } from "codepunk-protocol";
+import {
+  CLAIM_LOCK_STALE_MS,
+  CLAIM_LOCK_TIMEOUT_MS,
+  withClaimFileLock,
+} from "../platform/file-lock.ts";
 import { appendFileSynced, atomicWriteFile } from "../platform/fs.ts";
 import { createUlid } from "../platform/hash.ts";
 import type { ProjectPaths } from "../platform/paths.ts";
@@ -98,8 +103,24 @@ export class MessageBridge {
     );
   }
 
+  private async withQueueLock<T>(operation: () => Promise<T>): Promise<T> {
+    return withClaimFileLock(
+      {
+        lockDir: `${this.queuePath}.lock.d`,
+        timeoutMs: CLAIM_LOCK_TIMEOUT_MS,
+        staleMs: CLAIM_LOCK_STALE_MS,
+        busyError: () =>
+          new NotificationBridgeError(
+            "bridge.queue_locked",
+            "notification queue is locked by another process",
+          ),
+      },
+      operation,
+    );
+  }
+
   async notify(input: NotificationInput): Promise<"sent" | "queued"> {
-    const raw = input as unknown as Record<string, unknown>;
+    const raw: Record<string, unknown> = { ...input };
     if (raw["kind"] === "approval" || "approval" in raw) {
       throw new NotificationBridgeError(
         "bridge.approval_forbidden",
@@ -129,14 +150,19 @@ export class MessageBridge {
         // Fall through to the durable local queue.
       }
     }
-    const queue = await this.readQueue();
-    if (queue.length >= this.maxQueue) {
-      throw new NotificationBridgeError(
-        "bridge.queue_full",
-        "notification queue is full",
+    await this.withQueueLock(async () => {
+      const queue = await this.readQueue();
+      if (queue.length >= this.maxQueue) {
+        throw new NotificationBridgeError(
+          "bridge.queue_full",
+          "notification queue is full",
+        );
+      }
+      await appendFileSynced(
+        this.queuePath,
+        `${JSON.stringify(notification)}\n`,
       );
-    }
-    await appendFileSynced(this.queuePath, `${JSON.stringify(notification)}\n`);
+    });
     return "queued";
   }
 
@@ -144,19 +170,25 @@ export class MessageBridge {
     if (this.adapter === null) {
       return { sent: 0, remaining: (await this.readQueue()).length };
     }
-    const queue = await this.readQueue();
-    let sent = 0;
-    for (const notification of queue) {
+    const snapshot = await this.withQueueLock(() => this.readQueue());
+    const sentIds = new Set<string>();
+    for (const notification of snapshot) {
       try {
         await this.adapter.send(notification);
-        sent += 1;
+        sentIds.add(notification.id);
       } catch {
         break;
       }
     }
-    const remaining = queue.slice(sent);
-    await this.writeQueue(remaining);
-    return { sent, remaining: remaining.length };
+    const remainingCount = await this.withQueueLock(async () => {
+      const latest = await this.readQueue();
+      const remaining = latest.filter((item) => !sentIds.has(item.id));
+      if (sentIds.size > 0 || remaining.length !== latest.length) {
+        await this.writeQueue(remaining);
+      }
+      return remaining.length;
+    });
+    return { sent: sentIds.size, remaining: remainingCount };
   }
 
   async queueSize(): Promise<number> {

@@ -516,3 +516,52 @@ test("background status converges for a normal process exit", async () => {
     assert.match((await instance.logs(started.id)).stdout, /done/u);
   });
 });
+
+test("hydrateOnce persists reconciled failed status and releases stale claim", async () => {
+  await withTempDirectory("codepunk-background-hydrate-", async (root) => {
+    const { paths } = await project(root);
+    const claimStore = new core.ClaimStore({ paths, leaseMs: 60_000 });
+    const claim = await claimStore.acquire(
+      "background:task-stale",
+      "background:s1",
+    );
+    const taskDir = path.join(paths.projectDir, "background", "task-stale");
+    await fs.mkdir(taskDir, { recursive: true });
+    await core.EvidenceLedger.open(path.join(taskDir, "evidence.jsonl"));
+    await fs.writeFile(
+      path.join(taskDir, "task.json"),
+      JSON.stringify({
+        version: 1,
+        id: "task-stale",
+        session_id: "s1",
+        title: "orphan",
+        command: process.execPath,
+        argv: ["-e", "1"],
+        cwd: root,
+        status: "running",
+        pid: 999999,
+        created_at: "2026-11-30T00:00:00.000Z",
+        started_at: "2026-11-30T00:00:01.000Z",
+        ended_at: null,
+        exit_code: null,
+        signal: null,
+        stdout_ref: "background/task-stale/stdout.log",
+        stderr_ref: "background/task-stale/stderr.log",
+        evidence_ref: "background/task-stale/evidence.jsonl",
+        steering: [],
+        steering_history: [],
+        claim,
+        error: null,
+      }),
+      "utf8",
+    );
+    const instance = manager(paths);
+    await instance.hydrate();
+    const persisted = JSON.parse(
+      await fs.readFile(path.join(taskDir, "task.json"), "utf8"),
+    );
+    assert.equal(persisted.status, "failed");
+    assert.notEqual(persisted.ended_at, null);
+    assert.equal(await claimStore.inspect("background:task-stale"), null);
+  });
+});

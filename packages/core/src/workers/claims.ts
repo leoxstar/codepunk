@@ -1,7 +1,11 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { FormatVersionError, checkStoreVersion } from "../compat/index.ts";
-import { ensurePrivateDir, atomicWriteFile } from "../platform/fs.ts";
+import {
+  CLAIM_LOCK_STALE_MS,
+  withClaimFileLock,
+} from "../platform/file-lock.ts";
+import { atomicWriteFile, ensurePrivateDir } from "../platform/fs.ts";
 import type { ProjectPaths } from "../platform/paths.ts";
 
 export interface ClaimRecord {
@@ -41,10 +45,6 @@ function emptyFile(): ClaimFile {
   return { version: 1, next_fence: 0, claims: {} };
 }
 
-async function sleep(milliseconds: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
 export class ClaimStore {
   readonly filePath: string;
   readonly lockPath: string;
@@ -59,7 +59,7 @@ export class ClaimStore {
     now?: () => Date;
   }) {
     this.filePath = path.join(options.paths.projectDir, "claims.json");
-    this.lockPath = path.join(options.paths.projectDir, "claims.lock");
+    this.lockPath = path.join(options.paths.projectDir, "claims.lock.d");
     this.now = options.now ?? (() => new Date());
     this.leaseMs = options.leaseMs ?? 60_000;
     this.lockTimeoutMs = options.lockTimeoutMs ?? 5_000;
@@ -67,39 +67,16 @@ export class ClaimStore {
 
   private async withLock<T>(operation: () => Promise<T>): Promise<T> {
     await ensurePrivateDir(path.dirname(this.filePath));
-    const deadline = Date.now() + this.lockTimeoutMs;
-    let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
-    while (handle === null) {
-      try {
-        handle = await fs.open(this.lockPath, "wx", 0o600);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-          throw error;
-        }
-        try {
-          const stat = await fs.stat(this.lockPath);
-          if (Date.now() - stat.mtimeMs > this.lockTimeoutMs) {
-            await fs.unlink(this.lockPath);
-            continue;
-          }
-        } catch {
-          // The lock disappeared between open and stat.
-        }
-        if (Date.now() >= deadline) {
-          throw new Error("timed out waiting for the claim store lock");
-        }
-        await sleep(10);
-      }
-    }
-    try {
-      await handle.writeFile(
-        JSON.stringify({ pid: process.pid, at: this.now().toISOString() }),
-      );
-      return await operation();
-    } finally {
-      await handle.close();
-      await fs.unlink(this.lockPath).catch(() => undefined);
-    }
+    return withClaimFileLock(
+      {
+        lockDir: this.lockPath,
+        timeoutMs: this.lockTimeoutMs,
+        staleMs: Math.max(this.lockTimeoutMs, CLAIM_LOCK_STALE_MS),
+        busyError: () =>
+          new Error("timed out waiting for the claim store lock"),
+      },
+      operation,
+    );
   }
 
   private async read(): Promise<ClaimFile> {

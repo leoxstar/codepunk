@@ -824,3 +824,92 @@ test("W-05: fresh print/runtime homes with pre-seeded config initialize state-ve
     }
   });
 });
+
+test("corrupt or non-numeric state-version.json and corrupt session.lock fail closed", async () => {
+  await withTempDirectory("codepunk-retention-fail-closed-", async (root) => {
+    const { paths } = await makeProject(root);
+    const home = paths.home;
+
+    // Corrupt JSON in state-version.json must refuse, not fall back to v0.
+    await writeFile(path.join(home, "state-version.json"), "{not json\n");
+    await assert.rejects(() => core.checkMigration(home), /not valid JSON/u);
+    await assert.rejects(() => core.applyMigration(home), /not valid JSON/u);
+
+    // Non-numeric version in state-version.json must refuse, not fall back to v0.
+    await writeFile(
+      path.join(home, "state-version.json"),
+      JSON.stringify({ version: "2" }),
+    );
+    await assert.rejects(
+      () => core.checkMigration(home),
+      /not a non-negative integer/u,
+    );
+    await writeFile(
+      path.join(home, "state-version.json"),
+      JSON.stringify({ version: null }),
+    );
+    await assert.rejects(
+      () => core.checkMigration(home),
+      /not a non-negative integer/u,
+    );
+
+    // Restore valid state-version.json and seed an expired session with a corrupt session.lock.
+    await writeFile(
+      path.join(home, "state-version.json"),
+      JSON.stringify({ version: core.STATE_VERSION }),
+    );
+    const oldStore = await createSession(paths, "2025-01-01T00:00:00.000Z");
+    await writeFile(oldStore.paths.lockPath, "{corrupt-lock\n");
+
+    assert.equal(await core.hasLiveWriter(home), true);
+
+    const plan = await core.planRetention(
+      paths,
+      {
+        sessionDays: 1,
+        sessionCount: 0,
+        evidenceDays: 1,
+        evidenceCount: 0,
+        logDays: 1,
+        leaseMs: 120_000,
+      },
+      { dryRun: false, now: new Date("2026-11-30T00:00:00.000Z") },
+    );
+    const sessionAction = plan.actions.find(
+      (action) => action.kind === "session" && action.id === oldStore.sessionId,
+    );
+    assert.ok(sessionAction);
+    assert.match(sessionAction.blocked ?? "", /unreadable or corrupt/u);
+    await fs.access(oldStore.paths.sessionDir);
+  });
+});
+
+test("concurrent appendRetentionOperation preserves a valid hash chain", async () => {
+  await withTempDirectory(
+    "codepunk-retention-ops-concurrent-",
+    async (root) => {
+      const { paths } = await makeProject(root);
+      const home = paths.home;
+      const records = await Promise.all(
+        Array.from({ length: 8 }, (_, index) =>
+          core.appendRetentionOperation(home, {
+            at: `2026-11-30T00:00:0${index}.000Z`,
+            action: "gc",
+            mode: "apply",
+            paths: [],
+            backup_id: null,
+            exit_code: 0,
+            failure: null,
+          }),
+        ),
+      );
+      assert.deepEqual(
+        records.map((entry) => entry.seq).sort((a, b) => a - b),
+        [1, 2, 3, 4, 5, 6, 7, 8],
+      );
+      const loaded = await core.readRetentionOperations(home);
+      assert.equal(loaded.length, 8);
+      assert.equal(loaded.at(-1).seq, 8);
+    },
+  );
+});

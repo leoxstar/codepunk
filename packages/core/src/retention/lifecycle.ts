@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import {
@@ -7,8 +7,18 @@ import {
   type RetentionOperation,
   validateSchema,
 } from "codepunk-protocol";
-import { ensurePrivateDir, atomicWriteFile } from "../platform/fs.ts";
-import { canonicalJson, sha256Text } from "../platform/hash.ts";
+import {
+  CLAIM_LOCK_STALE_MS,
+  CLAIM_LOCK_TIMEOUT_MS,
+  withClaimFileLock,
+} from "../platform/file-lock.ts";
+import {
+  appendFileSynced,
+  atomicWriteBytes,
+  atomicWriteFile,
+  ensurePrivateDir,
+} from "../platform/fs.ts";
+import { canonicalJson, sha256Bytes, sha256Text } from "../platform/hash.ts";
 import { isInsidePath, normalizeAbsolute } from "../platform/path.ts";
 import { readLock, staleLockReason } from "../session/index.ts";
 
@@ -119,7 +129,7 @@ export interface LiveWriter {
 }
 
 function hashBytes(bytes: Uint8Array): string {
-  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  return sha256Bytes(bytes);
 }
 
 function backupRoot(home: string): string {
@@ -186,9 +196,20 @@ async function liveWriters(
       if (!session.isDirectory()) {
         continue;
       }
-      const lock = await readLock(
-        path.join(sessionsDir, session.name, "session.lock"),
-      ).catch(() => null);
+      const lockPath = path.join(sessionsDir, session.name, "session.lock");
+      let lock;
+      try {
+        lock = await readLock(lockPath);
+      } catch {
+        // An existing session.lock that cannot be read or parsed must fail closed
+        // so GC/restore never destroys a session whose lock state is uncertain.
+        writers.push({
+          project: project.name,
+          session: session.name,
+          dir: path.join(sessionsDir, session.name),
+        });
+        continue;
+      }
       if (lock !== null && staleLockReason(lock, now, leaseMs) !== null) {
         writers.push({
           project: project.name,
@@ -306,20 +327,36 @@ export async function appendRetentionOperation(
     "type" | "version" | "seq" | "prev_sha256"
   >,
 ): Promise<RetentionOperation> {
-  const existing = await readRetentionOperations(home);
-  const previous =
-    existing.length === 0 ? null : sha256Text(canonicalJson(existing.at(-1)!));
-  const record: RetentionOperation = {
-    type: "codepunk/retention-operation",
-    version: 1,
-    seq: existing.length + 1,
-    prev_sha256: previous,
-    ...operation,
-  };
   const file = operationsPath(home);
-  await ensurePrivateDir(path.dirname(file));
-  await fs.appendFile(file, `${JSON.stringify(record)}\n`, "utf8");
-  return record;
+  return withClaimFileLock(
+    {
+      lockDir: `${file}.lock.d`,
+      timeoutMs: CLAIM_LOCK_TIMEOUT_MS,
+      staleMs: CLAIM_LOCK_STALE_MS,
+      busyError: () =>
+        new RetentionLifecycleError(
+          "retention.operations_locked",
+          "retention operation log is locked by another process",
+        ),
+    },
+    async () => {
+      const existing = await readRetentionOperations(home);
+      const previous =
+        existing.length === 0
+          ? null
+          : sha256Text(canonicalJson(existing.at(-1)!));
+      const record: RetentionOperation = {
+        type: "codepunk/retention-operation",
+        version: 1,
+        seq: existing.length + 1,
+        prev_sha256: previous,
+        ...operation,
+      };
+      await ensurePrivateDir(path.dirname(file));
+      await appendFileSynced(file, `${JSON.stringify(record)}\n`, 0o600);
+      return record;
+    },
+  );
 }
 
 function safeId(id: string): string {
@@ -542,26 +579,8 @@ async function replaceRestoredFile(
   target: string,
   bytes: Buffer,
 ): Promise<void> {
-  await ensurePrivateDir(path.dirname(target));
-  const temporary = `${target}.restore-${process.pid}-${randomBytes(4).toString("hex")}`;
-  await fs.writeFile(temporary, bytes, { mode: 0o600 });
-  try {
-    await makeWritableIfExists(target);
-    try {
-      await fs.rename(temporary, target);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "EPERM" && code !== "EACCES" && code !== "EEXIST") {
-        throw error;
-      }
-      await makeWritableIfExists(target);
-      await fs.rm(target, { force: true });
-      await fs.rename(temporary, target);
-    }
-  } catch (error) {
-    await fs.rm(temporary, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await makeWritableIfExists(target);
+  await atomicWriteBytes(target, bytes, 0o600);
 }
 
 async function removeRestoredTarget(target: string): Promise<void> {
@@ -594,14 +613,20 @@ export async function restoreBackup(
     now: () => now,
   });
   const originals = new Map<string, Buffer | null>();
-  for (const file of manifest.files) {
+  const restorePaths = [
+    ...new Set([
+      ...manifest.files.map((file) => file.path),
+      ...(manifest.absent ?? []),
+    ]),
+  ];
+  for (const relative of restorePaths) {
     try {
-      originals.set(file.path, await fs.readFile(path.join(home, file.path)));
+      originals.set(relative, await fs.readFile(path.join(home, relative)));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         throw error;
       }
-      originals.set(file.path, null);
+      originals.set(relative, null);
     }
   }
   let written = 0;
@@ -807,11 +832,9 @@ export interface MigrationStatus {
 }
 
 async function stateVersion(home: string): Promise<number> {
-  let parsed: { version?: unknown };
+  let raw: string;
   try {
-    parsed = JSON.parse(
-      await fs.readFile(path.join(home, "state-version.json"), "utf8"),
-    ) as { version?: unknown };
+    raw = await fs.readFile(path.join(home, "state-version.json"), "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       for (const entry of LEGACY_STATE_ENTRIES) {
@@ -821,19 +844,38 @@ async function stateVersion(home: string): Promise<number> {
       }
       return STATE_VERSION;
     }
-    return 0;
+    throw new Error(
+      `state-version.json could not be read (${
+        error instanceof Error ? error.message : String(error)
+      }); refusing to read or migrate this home`,
+    );
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(
+      `state-version.json is not valid JSON (${
+        error instanceof Error ? error.message : String(error)
+      }); refusing to read or migrate this home`,
+    );
+  }
+  const version =
+    parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)["version"]
+      : undefined;
   // Spec 0016 C3: a persisted version that is not a non-negative integer
   // must refuse instead of being silently treated as migratable.
   if (
-    typeof parsed.version === "number" &&
-    (!Number.isInteger(parsed.version) || parsed.version < 0)
+    typeof version !== "number" ||
+    !Number.isInteger(version) ||
+    version < 0
   ) {
     throw new Error(
-      `state-version.json version is not a non-negative integer (found ${JSON.stringify(parsed.version)}); refusing to read or migrate this home`,
+      `state-version.json version is not a non-negative integer (found ${JSON.stringify(version)}); refusing to read or migrate this home`,
     );
   }
-  return typeof parsed.version === "number" ? parsed.version : 0;
+  return version;
 }
 
 export async function initializeStateVersion(homeInput: string) {
@@ -847,11 +889,23 @@ export async function initializeStateVersion(homeInput: string) {
       return;
     }
   }
-  await atomicWriteFile(
-    statePath,
-    `${JSON.stringify({ version: STATE_VERSION }, null, 2)}\n`,
-    0o600,
-  );
+  await ensurePrivateDir(home);
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    handle = await fs.open(statePath, "wx", 0o600);
+    await handle.writeFile(
+      `${JSON.stringify({ version: STATE_VERSION }, null, 2)}\n`,
+      "utf8",
+    );
+    await handle.sync();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      return;
+    }
+    throw error;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
 }
 
 export async function checkMigration(
