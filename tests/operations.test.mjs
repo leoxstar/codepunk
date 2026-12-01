@@ -4,10 +4,17 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { importCore } from "./support/core.mjs";
-import { makeProject, withTempDirectory } from "./support/helpers.mjs";
+import { importCore, importSource } from "./support/core.mjs";
+import {
+  escapeRegExp,
+  makeProject,
+  withTempDirectory,
+} from "./support/helpers.mjs";
 
 const core = await importCore();
+const { SRT_VERSION } = await importSource(
+  "packages/core/src/security/sandbox/types.ts",
+);
 const execFileAsync = promisify(execFile);
 
 test("doctor reports each blocking dependency and formats a summary", async () => {
@@ -64,7 +71,10 @@ test("doctor gives the Windows sandbox provisioning command", async () => {
     assert.equal(srt?.status, "error");
     assert.match(
       srt?.hint ?? "",
-      /npx --yes @anthropic-ai\/sandbox-runtime@0\.0\.82 windows-install/u,
+      new RegExp(
+        `npx --yes @anthropic-ai/sandbox-runtime@${escapeRegExp(SRT_VERSION)} windows-install`,
+        "u",
+      ),
     );
   });
 });
