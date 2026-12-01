@@ -1172,7 +1172,7 @@ async function restoreVersionedCorpus(root, version) {
   };
 }
 
-for (const version of ["0.1.1", "0.1.2"]) {
+for (const version of ["0.1.1", "0.1.2", "0.1.3"]) {
   test(`the ${version} corpus matches its manifest digests`, async () => {
     const corpusRoot = path.resolve(
       import.meta.dirname,

@@ -1,0 +1,1 @@
+{"version":1,"workspaces":{"{{PROJECT}}":{"grants":{"config":true,"policy":true,"skills":true,"instructions":true},"updated_at":"2026-12-01T11:08:50.674Z","source":"cli"}}}
