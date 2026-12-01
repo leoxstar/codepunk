@@ -2,6 +2,31 @@ import type { Static, TSchema } from "typebox";
 import { Check, Errors } from "typebox/value";
 
 export {
+  CodepunkConfigSchema,
+  StatuslineSegmentSchema,
+  type CodepunkConfigDocument,
+} from "./config.ts";
+
+export {
+  APPROVAL_MODES,
+  AUTONOMY_PROFILES,
+  ApprovalModeSchema,
+  CORE_TOOL_NAMES,
+  FILESYSTEM_MODES,
+  FilesystemModeSchema,
+  SANDBOX_MODES,
+  SandboxModeSchema,
+  THINKING_LEVELS,
+  ThinkingLevelSchema,
+  type ApprovalModeValue,
+  type AutonomyProfileValue,
+  type CoreToolName,
+  type FilesystemModeValue,
+  type SandboxModeValue,
+  type ThinkingLevelValue,
+} from "./enums.ts";
+
+export {
   APP_NAME,
   CLI_PACKAGE_NAME,
   CORE_PACKAGE_NAME,
