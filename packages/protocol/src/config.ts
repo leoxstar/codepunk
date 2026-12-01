@@ -1,11 +1,32 @@
 import { Type, type Static } from "typebox";
 import { AutonomyProfileSchema } from "./common.ts";
-import {
-  ApprovalModeSchema,
-  FilesystemModeSchema,
-  SandboxModeSchema,
-  ThinkingLevelSchema,
-} from "./enums.ts";
+
+const ApprovalModeSchema = Type.Union([
+  Type.Literal("ask"),
+  Type.Literal("deny"),
+  Type.Literal("auto"),
+  Type.Literal("allow"),
+]);
+
+const SandboxModeSchema = Type.Union([
+  Type.Literal("required"),
+  Type.Literal("uncovered"),
+]);
+
+const FilesystemModeSchema = Type.Union([
+  Type.Literal("workspace"),
+  Type.Literal("full"),
+]);
+
+const ThinkingLevelSchema = Type.Union([
+  Type.Literal("off"),
+  Type.Literal("minimal"),
+  Type.Literal("low"),
+  Type.Literal("medium"),
+  Type.Literal("high"),
+  Type.Literal("xhigh"),
+  Type.Literal("max"),
+]);
 
 export const StatuslineSegmentSchema = Type.Union([
   Type.Literal("model"),

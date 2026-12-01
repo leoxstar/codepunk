@@ -1882,3 +1882,25 @@ test("the deprecation table loads renamed and removed keys with one warning each
     }
   });
 });
+
+test("static KEY_SPECS stays in exact key parity with CodepunkConfigSchema and defaultConfig validates", async () => {
+  const { CodepunkConfigSchema, validateSchema } =
+    await import("../packages/protocol/dist/index.js");
+  const { KEY_SPECS } =
+    await import("../packages/core/dist/foundation/config/types.js");
+  const validation = validateSchema(CodepunkConfigSchema, core.defaultConfig());
+  assert.equal(validation.ok, true, JSON.stringify(validation.issues));
+
+  const schemaKeys = [];
+  for (const [section, sectionNode] of Object.entries(
+    CodepunkConfigSchema.properties ?? {},
+  )) {
+    for (const field of Object.keys(sectionNode.properties ?? {})) {
+      const key = `${section}.${field}`;
+      if (key !== "tui.keymap") {
+        schemaKeys.push(key);
+      }
+    }
+  }
+  assert.deepEqual([...KEY_SPECS.keys()].sort(), schemaKeys.sort());
+});

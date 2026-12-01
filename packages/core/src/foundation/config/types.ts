@@ -1,9 +1,12 @@
 import {
   APPROVAL_MODES,
+  AUTONOMY_PROFILES,
   CORE_TOOL_NAMES,
-  CodepunkConfigSchema,
   ConfigError,
+  FILESYSTEM_MODES,
   PERMISSION_PROFILE_NAMES,
+  SANDBOX_MODES,
+  THINKING_LEVELS,
   type ApprovalModeValue,
   type AutonomyProfile,
   type FilesystemModeValue,
@@ -303,139 +306,148 @@ export interface KeySpec {
 
 export const TOOL_NAMES = CORE_TOOL_NAMES;
 
-interface KeyMetaOverride {
-  readonly scope?: "user" | "any";
-  readonly minimum?: number;
-  readonly integer?: boolean;
-}
+// Static table mirrored against `CodepunkConfigSchema` (verified in
+// tests/config.test.mjs) so config loading does not pull `typebox` into
+// lightweight CLI subcommands.
+const KEY_SPEC_ENTRIES: readonly (readonly [string, KeySpec])[] = [
+  [
+    "tui.mode",
+    { type: "string", allowed: ["fullscreen", "regular"], scope: "any" },
+  ],
+  ["tui.theme", { type: "string", scope: "any" }],
+  ["tui.statusline", { type: "string-array", scope: "any" }],
+  ["tui.header", { type: "boolean", scope: "any" }],
+  ["tui.footer", { type: "boolean", scope: "any" }],
+  ["tui.status", { type: "boolean", scope: "any" }],
+  ["tui.widgets", { type: "boolean", scope: "any" }],
+  ["tui.output_pad", { type: "integer", allowed: ["0", "1"], scope: "any" }],
+  ["tui.quiet_startup", { type: "boolean-or-header", scope: "any" }],
+  ["tui.hide_thinking", { type: "boolean", scope: "any" }],
+  ["tui.cache_notices", { type: "boolean", scope: "any" }],
+  ["tui.images", { type: "boolean", scope: "any" }],
+  ["tui.truecolor", { type: "boolean", scope: "any" }],
+  ["tui.hyperlinks", { type: "boolean", scope: "any" }],
+  [
+    "tui.mermaid",
+    { type: "string", allowed: ["off", "final", "streaming"], scope: "any" },
+  ],
+  ["context.append", { type: "string", scope: "user" }],
+  ["context.append_files", { type: "string-array", scope: "user" }],
+  ["context.replace_system_prompt", { type: "boolean", scope: "user" }],
+  ["context.system_prompt_file", { type: "string-null", scope: "user" }],
+  [
+    "context.max_tool_output_tokens",
+    { type: "integer", scope: "any", minimum: 1 },
+  ],
+  [
+    "context.artifact_threshold_tokens",
+    { type: "integer", scope: "any", minimum: 1 },
+  ],
+  [
+    "context.truncation",
+    { type: "string", allowed: ["turn-boundary"], scope: "any" },
+  ],
+  [
+    "context.compaction",
+    { type: "string", allowed: ["auto", "manual"], scope: "any" },
+  ],
+  [
+    "context.compaction_threshold",
+    { type: "number", scope: "any", minimum: 0 },
+  ],
+  [
+    "context.truncation_threshold",
+    { type: "number", scope: "any", minimum: 0 },
+  ],
+  ["context.keep_recent_tokens", { type: "integer", scope: "any", minimum: 0 }],
+  ["model.provider", { type: "string-null", scope: "user" }],
+  ["model.id", { type: "string-null", scope: "user" }],
+  [
+    "model.thinking",
+    { type: "string", allowed: [...THINKING_LEVELS], scope: "any" },
+  ],
+  ["model.enabled", { type: "string-array", scope: "any" }],
+  ["model.fallback", { type: "string-array", scope: "user" }],
+  ["model.fallback_allow_cross_provider", { type: "boolean", scope: "user" }],
+  [
+    "model.credential_store",
+    { type: "string", allowed: ["file", "keychain", "auto"], scope: "user" },
+  ],
+  ["plugins.enabled", { type: "boolean", scope: "user" }],
+  ["tools.enabled", { type: "string-array", scope: "any" }],
+  [
+    "tools.shell",
+    { type: "string", allowed: ["auto", "bash", "pwsh"], scope: "any" },
+  ],
+  ["tools.search", { type: "string", allowed: ["auto"], scope: "any" }],
+  [
+    "approval.mode",
+    { type: "string", allowed: [...APPROVAL_MODES], scope: "user" },
+  ],
+  [
+    "approval.reviewer",
+    { type: "string", allowed: ["off", "model"], scope: "user" },
+  ],
+  ["approval.reviewer_model", { type: "string-null", scope: "user" }],
+  [
+    "approval.reviewer_timeout_ms",
+    { type: "integer", scope: "user", minimum: 1_000 },
+  ],
+  [
+    "autonomy.profile",
+    { type: "string", allowed: [...AUTONOMY_PROFILES], scope: "user" },
+  ],
+  ["autonomy.scoped_rules", { type: "string-null", scope: "user" }],
+  [
+    "sandbox.mode",
+    { type: "string", allowed: [...SANDBOX_MODES], scope: "user" },
+  ],
+  [
+    "sandbox.user_bash",
+    { type: "string", allowed: ["sandboxed", "uncovered"], scope: "user" },
+  ],
+  ["sandbox.network_allow", { type: "string-array", scope: "user" }],
+  ["sandbox.network_deny", { type: "string-array", scope: "user" }],
+  [
+    "sandbox.network_max_requests",
+    { type: "integer-or-null", scope: "user", minimum: 0 },
+  ],
+  [
+    "sandbox.network_max_bytes",
+    { type: "integer-or-null", scope: "user", minimum: 0 },
+  ],
+  [
+    "filesystem.mode",
+    { type: "string", allowed: [...FILESYSTEM_MODES], scope: "user" },
+  ],
+  ["session.retention_days", { type: "integer", scope: "any", minimum: 0 }],
+  ["session.retention_count", { type: "integer", scope: "any", minimum: 0 }],
+  ["session.heartbeat_seconds", { type: "integer", scope: "user", minimum: 1 }],
+  ["session.lease_seconds", { type: "integer", scope: "user", minimum: 1 }],
+  ["evidence.retention_days", { type: "integer", scope: "any", minimum: 0 }],
+  ["evidence.retention_count", { type: "integer", scope: "any", minimum: 0 }],
+  ["budget.max_tokens", { type: "integer", scope: "user", minimum: 1 }],
+  ["budget.max_cost_usd", { type: "number", scope: "user", minimum: 0 }],
+  ["budget.max_tool_calls", { type: "integer", scope: "user", minimum: 1 }],
+  ["budget.max_wall_ms", { type: "integer", scope: "user", minimum: 1 }],
+  ["memory.enabled", { type: "boolean", scope: "any" }],
+  ["memory.max_tokens", { type: "integer", scope: "any", minimum: 1 }],
+  [
+    "memory.default_scope",
+    { type: "string", allowed: ["user", "project"], scope: "any" },
+  ],
+  ["memory.auto_summary", { type: "boolean", scope: "any" }],
+  [
+    "telemetry.mode",
+    {
+      type: "string",
+      allowed: ["off", "local", "remote-opt-in"],
+      scope: "any",
+    },
+  ],
+];
 
-const USER_SCOPED_SECTIONS = new Set([
-  "plugins",
-  "approval",
-  "autonomy",
-  "sandbox",
-  "filesystem",
-  "budget",
-]);
-
-const KEY_OVERRIDES: Readonly<Record<string, KeyMetaOverride>> = {
-  "tui.output_pad": { integer: true },
-  "context.append": { scope: "user" },
-  "context.append_files": { scope: "user" },
-  "context.replace_system_prompt": { scope: "user" },
-  "context.system_prompt_file": { scope: "user" },
-  "context.max_tool_output_tokens": { integer: true, minimum: 1 },
-  "context.artifact_threshold_tokens": { integer: true, minimum: 1 },
-  "context.compaction_threshold": { minimum: 0 },
-  "context.truncation_threshold": { minimum: 0 },
-  "context.keep_recent_tokens": { integer: true, minimum: 0 },
-  "model.provider": { scope: "user" },
-  "model.id": { scope: "user" },
-  "model.fallback": { scope: "user" },
-  "model.fallback_allow_cross_provider": { scope: "user" },
-  "model.credential_store": { scope: "user" },
-  "approval.reviewer_timeout_ms": { integer: true, minimum: 1_000 },
-  "sandbox.network_max_requests": { integer: true, minimum: 0 },
-  "sandbox.network_max_bytes": { integer: true, minimum: 0 },
-  "session.retention_days": { integer: true, minimum: 0 },
-  "session.retention_count": { integer: true, minimum: 0 },
-  "session.heartbeat_seconds": { integer: true, minimum: 1, scope: "user" },
-  "session.lease_seconds": { integer: true, minimum: 1, scope: "user" },
-  "evidence.retention_days": { integer: true, minimum: 0 },
-  "evidence.retention_count": { integer: true, minimum: 0 },
-  "budget.max_tokens": { integer: true, minimum: 1 },
-  "budget.max_cost_usd": { minimum: 0 },
-  "budget.max_tool_calls": { integer: true, minimum: 1 },
-  "budget.max_wall_ms": { integer: true, minimum: 1 },
-  "memory.max_tokens": { integer: true, minimum: 1 },
-};
-
-type SchemaNode = {
-  type?: string;
-  const?: string | number | boolean;
-  anyOf?: readonly SchemaNode[];
-  properties?: Record<string, SchemaNode>;
-};
-
-function specFromSchemaNode(
-  section: string,
-  key: string,
-  node: SchemaNode,
-): KeySpec {
-  const override = KEY_OVERRIDES[key];
-  const scope: "user" | "any" =
-    override?.scope ?? (USER_SCOPED_SECTIONS.has(section) ? "user" : "any");
-  const minimum = override?.minimum;
-  const withMeta = (base: Omit<KeySpec, "scope" | "minimum">): KeySpec => ({
-    ...base,
-    scope,
-    ...(minimum === undefined ? {} : { minimum }),
-  });
-
-  if (node.const !== undefined) {
-    return withMeta({
-      type: typeof node.const === "number" ? "integer" : "string",
-      allowed: [String(node.const)],
-    });
-  }
-  if (Array.isArray(node.anyOf)) {
-    const members = node.anyOf;
-    if (members.every((m) => m.const !== undefined)) {
-      const firstConst = members[0]?.const;
-      return withMeta({
-        type: typeof firstConst === "number" ? "integer" : "string",
-        allowed: members.map((m) => String(m.const)),
-      });
-    }
-    const types = new Set(members.map((m) => m.type).filter(Boolean));
-    if (types.has("boolean") && members.some((m) => m.const === "header")) {
-      return withMeta({ type: "boolean-or-header" });
-    }
-    if (types.has("string") && types.has("null")) {
-      return withMeta({ type: "string-null" });
-    }
-    if (types.has("number") && types.has("null")) {
-      // `budget.max_tokens` uses integer in TOML (nullable only via default);
-      // `sandbox.network_max_*` accept explicit null or empty string.
-      if (key === "budget.max_tokens") {
-        return withMeta({ type: "integer" });
-      }
-      if (key === "budget.max_cost_usd") {
-        return withMeta({ type: "number" });
-      }
-      return withMeta({ type: "integer-or-null" });
-    }
-  }
-  if (node.type === "array") {
-    return withMeta({ type: "string-array" });
-  }
-  if (node.type === "boolean") {
-    return withMeta({ type: "boolean" });
-  }
-  if (node.type === "number") {
-    return withMeta({ type: override?.integer ? "integer" : "number" });
-  }
-  return withMeta({ type: "string" });
-}
-
-function buildKeySpecs(): Map<string, KeySpec> {
-  const specs = new Map<string, KeySpec>();
-  const root = CodepunkConfigSchema as unknown as SchemaNode;
-  for (const [section, sectionNode] of Object.entries(root.properties ?? {})) {
-    for (const [field, fieldNode] of Object.entries(
-      sectionNode.properties ?? {},
-    )) {
-      const key = `${section}.${field}`;
-      if (key === "tui.keymap") {
-        continue;
-      }
-      specs.set(key, specFromSchemaNode(section, key, fieldNode));
-    }
-  }
-  return specs;
-}
-
-export const KEY_SPECS: Map<string, KeySpec> = buildKeySpecs();
+export const KEY_SPECS: Map<string, KeySpec> = new Map(KEY_SPEC_ENTRIES);
 
 export function defaultConfig(): CodepunkConfig {
   return {

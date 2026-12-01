@@ -1,5 +1,3 @@
-import { Type } from "typebox";
-
 export const AUTONOMY_PROFILES = ["read-only", "ask", "scoped"] as const;
 export type AutonomyProfileValue = (typeof AUTONOMY_PROFILES)[number];
 
@@ -82,30 +80,3 @@ export class ConfigError extends Error {
     this.key = key;
   }
 }
-
-export const ApprovalModeSchema = Type.Union([
-  Type.Literal("ask"),
-  Type.Literal("deny"),
-  Type.Literal("auto"),
-  Type.Literal("allow"),
-]);
-
-export const SandboxModeSchema = Type.Union([
-  Type.Literal("required"),
-  Type.Literal("uncovered"),
-]);
-
-export const FilesystemModeSchema = Type.Union([
-  Type.Literal("workspace"),
-  Type.Literal("full"),
-]);
-
-export const ThinkingLevelSchema = Type.Union([
-  Type.Literal("off"),
-  Type.Literal("minimal"),
-  Type.Literal("low"),
-  Type.Literal("medium"),
-  Type.Literal("high"),
-  Type.Literal("xhigh"),
-  Type.Literal("max"),
-]);
