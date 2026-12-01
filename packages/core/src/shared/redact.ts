@@ -86,6 +86,9 @@ export function redactSecrets(
       const normalized = normalizeAbsolute(options.home);
       const before = text;
       text = text.replaceAll(normalized, placeholder);
+      if (options.home !== normalized) {
+        text = text.replaceAll(options.home, placeholder);
+      }
       if (text !== before) {
         count += 1;
       }

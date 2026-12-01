@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { importCore, importSource } from "./support/core.mjs";
@@ -598,19 +599,20 @@ test("property: srtProfile confines worker worktree .git/worktreeGitDir and non-
       return { idx, isWorker, extraCount, workspaceDiffers, readOnly };
     },
     ({ idx, isWorker, extraCount, workspaceDiffers, readOnly }) => {
-      const base = `/tmp/codepunk-srt-prop-${idx}`;
-      const deliveryRoot = `${base}/repo`;
-      const workspaceRoot = workspaceDiffers ? `${base}/sub-ws` : deliveryRoot;
-      const codepunkHome = `${base}/home/.codepunk`;
-      const additionalRoots = Array.from(
-        { length: extraCount },
-        (_, i) => `${base}/extra-${i}`,
+      const base = path.resolve(os.tmpdir(), `codepunk-srt-prop-${idx}`);
+      const deliveryRoot = path.join(base, "repo");
+      const workspaceRoot = workspaceDiffers
+        ? path.join(base, "sub-ws")
+        : deliveryRoot;
+      const codepunkHome = path.join(base, "home", ".codepunk");
+      const additionalRoots = Array.from({ length: extraCount }, (_, i) =>
+        path.join(base, `extra-${i}`),
       );
 
       if (isWorker) {
-        const worktree = `${base}/workers/w1/worktree`;
-        const commonGitDir = `${deliveryRoot}/.git`;
-        const worktreeGitDir = `${commonGitDir}/worktrees/w1`;
+        const worktree = path.join(base, "workers", "w1", "worktree");
+        const commonGitDir = path.join(deliveryRoot, ".git");
+        const worktreeGitDir = path.join(commonGitDir, "worktrees", "w1");
         const profile = srtProfile({
           codepunkHome,
           deliveryRoot,
@@ -618,12 +620,12 @@ test("property: srtProfile confines worker worktree .git/worktreeGitDir and non-
           additionalRoots,
           worker: {
             parentRoot: deliveryRoot,
-            siblingRoot: `${base}/workers`,
-            runDir: `${base}/workers/w1`,
+            siblingRoot: path.join(base, "workers"),
+            runDir: path.join(base, "workers", "w1"),
             worktree,
             worktreeGitDir,
             commonGitDir,
-            installRoots: [`${base}/install`],
+            installRoots: [path.join(base, "install")],
           },
         });
         const denyWrite = new Set(profile.filesystem.denyWrite);
