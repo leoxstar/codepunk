@@ -1172,100 +1172,105 @@ async function restoreVersionedCorpus(root, version) {
   };
 }
 
-test("the 0.1.1 corpus matches its manifest digests", async () => {
-  const corpusRoot = path.resolve(
-    import.meta.dirname,
-    "fixtures",
-    "compat",
-    "0.1.1",
-  );
-  const manifest = JSON.parse(
-    await fs.readFile(path.join(corpusRoot, "MANIFEST.json"), "utf8"),
-  );
-  assert.equal(manifest.source.package, "codepunk-cli");
-  assert.equal(manifest.source.version, "0.1.1");
-  assert.deepEqual(manifest.notCovered, []);
-  assert.ok(manifest.files.length > 0);
-  for (const entry of manifest.files) {
-    const bytes = await fs.readFile(path.join(corpusRoot, entry.path));
-    assert.equal(
-      createHash("sha256").update(bytes).digest("hex"),
-      entry.sha256,
-      entry.path,
+for (const version of ["0.1.1", "0.1.2"]) {
+  test(`the ${version} corpus matches its manifest digests`, async () => {
+    const corpusRoot = path.resolve(
+      import.meta.dirname,
+      "fixtures",
+      "compat",
+      version,
     );
-  }
-});
-
-test("the restored 0.1.1 corpus reads sessions, memory, mcp-auth, retention, and config", async () => {
-  await withTempDirectory("codepunk-compat-011-", async (root) => {
-    const restored = await restoreVersionedCorpus(root, "0.1.1");
-    assert.equal(restored.sessionIds.length, 2);
-
-    const sessions = await core.listProjectSessions(
-      restored.home,
-      restored.projectId,
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(corpusRoot, "MANIFEST.json"), "utf8"),
     );
-    assert.deepEqual(
-      sessions.map((session) => session.id).sort(),
-      restored.sessionIds,
-    );
-
-    for (const sessionId of restored.sessionIds) {
-      const store = await core.SessionStore.open({
-        rootDir: restored.home,
-        cwd: restored.project,
-        projectRoot: restored.project,
-        projectId: restored.projectId,
-        sessionId,
-      });
-      const state = await store.readAgentState();
-      assert.ok(state !== null, `${sessionId} has no agent state`);
-      assert.equal(state.session_id, sessionId);
-
-      const runtime = await core.createRuntime({
-        cwd: restored.project,
-        environment: { ...process.env, CODEPUNK_HOME: restored.home },
-        sessionId,
-        allowMissingModel: true,
-      });
-      await runtime.dispose();
+    assert.equal(manifest.source.package, "codepunk-cli");
+    assert.equal(manifest.source.version, version);
+    assert.deepEqual(manifest.notCovered, []);
+    assert.ok(manifest.files.length > 0);
+    for (const entry of manifest.files) {
+      const bytes = await fs.readFile(path.join(corpusRoot, entry.path));
+      assert.equal(
+        createHash("sha256").update(bytes).digest("hex"),
+        entry.sha256,
+        entry.path,
+      );
     }
-
-    const auth = new core.McpAuthStore(restored.home);
-    assert.deepEqual(
-      await auth.status("compat-auth", "http://127.0.0.1:48762/mcp"),
-      {
-        signed_in: false,
-        expires_at: null,
-        scope: null,
-      },
-    );
-
-    const migration = await core.checkMigration(restored.home);
-    assert.deepEqual(migration, {
-      current: 1,
-      target: 1,
-      required: false,
-    });
-
-    const operations = await core.readRetentionOperations(restored.home);
-    assert.ok(operations.length > 0);
-
-    const paths = core.projectPaths(
-      {
-        cwd: restored.project,
-        deliveryRoot: restored.project,
-        projectId: restored.projectId,
-      },
-      restored.home,
-    );
-    const loaded = await core.loadConfig(
-      paths,
-      { ...process.env, CODEPUNK_HOME: restored.home },
-      {},
-      { projectTrusted: true },
-    );
-    assert.equal(loaded.config.model.provider, "compat");
-    assert.equal(loaded.config.model.id, "compat-model");
   });
-});
+
+  test(`the restored ${version} corpus reads sessions, memory, mcp-auth, retention, and config`, async () => {
+    await withTempDirectory(
+      `codepunk-compat-${version.replaceAll(".", "")}-`,
+      async (root) => {
+        const restored = await restoreVersionedCorpus(root, version);
+        assert.equal(restored.sessionIds.length, 2);
+
+        const sessions = await core.listProjectSessions(
+          restored.home,
+          restored.projectId,
+        );
+        assert.deepEqual(
+          sessions.map((session) => session.id).sort(),
+          restored.sessionIds,
+        );
+
+        for (const sessionId of restored.sessionIds) {
+          const store = await core.SessionStore.open({
+            rootDir: restored.home,
+            cwd: restored.project,
+            projectRoot: restored.project,
+            projectId: restored.projectId,
+            sessionId,
+          });
+          const state = await store.readAgentState();
+          assert.ok(state !== null, `${sessionId} has no agent state`);
+          assert.equal(state.session_id, sessionId);
+
+          const runtime = await core.createRuntime({
+            cwd: restored.project,
+            environment: { ...process.env, CODEPUNK_HOME: restored.home },
+            sessionId,
+            allowMissingModel: true,
+          });
+          await runtime.dispose();
+        }
+
+        const auth = new core.McpAuthStore(restored.home);
+        assert.deepEqual(
+          await auth.status("compat-auth", "http://127.0.0.1:48762/mcp"),
+          {
+            signed_in: false,
+            expires_at: null,
+            scope: null,
+          },
+        );
+
+        const migration = await core.checkMigration(restored.home);
+        assert.deepEqual(migration, {
+          current: 1,
+          target: 1,
+          required: false,
+        });
+
+        const operations = await core.readRetentionOperations(restored.home);
+        assert.ok(operations.length > 0);
+
+        const paths = core.projectPaths(
+          {
+            cwd: restored.project,
+            deliveryRoot: restored.project,
+            projectId: restored.projectId,
+          },
+          restored.home,
+        );
+        const loaded = await core.loadConfig(
+          paths,
+          { ...process.env, CODEPUNK_HOME: restored.home },
+          {},
+          { projectTrusted: true },
+        );
+        assert.equal(loaded.config.model.provider, "compat");
+        assert.equal(loaded.config.model.id, "compat-model");
+      },
+    );
+  });
+}

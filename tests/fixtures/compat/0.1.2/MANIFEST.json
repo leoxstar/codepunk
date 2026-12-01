@@ -1,0 +1,158 @@
+{
+  "source": {
+    "package": "codepunk-cli",
+    "version": "0.1.2",
+    "integrity": "sha512-MCVXu/fjECHRbl9orTXGf7Ake/b+GRj2lbmA4xHjSk9nzBCj/2a0iSRmWoYrpC3Z+5ApD2/u3PH0kZ9rN7ngfQ==",
+    "tarballSha1": "54f3ce912d16b9da709b937d70db192bd9bb8849"
+  },
+  "environment": {
+    "os": "Darwin arm64 27.0.0",
+    "node": "v24.16.0",
+    "codepunkHome": "{{HOME}}",
+    "project": "{{PROJECT}}",
+    "projectId": "dcc621d2105a8f19",
+    "collectionDate": "2026-12-01T09:37:06.045Z"
+  },
+  "pathPlaceholders": {
+    "{{HOME}}": "restored CODEPUNK_HOME directory",
+    "{{PROJECT}}": "restored project directory",
+    "{{NPM_PREFIX}}": "temporary npm prefix that installed the published codepunk-cli tarball",
+    "{{COMPAT_BASE_URL}}": "loopback OpenAI-compatible stub used during capture",
+    "{{COMPAT_API_KEY}}": "placeholder API key used by the loopback capture stub",
+    "{{PI_AGENT_DOCS}}": "published pi-coding-agent documentation directory inside the temporary npm installation"
+  },
+  "coverage": {
+    "sessions": [
+      "print turn",
+      "fork from compat-parent"
+    ],
+    "mcpAuth": "mcp add + mcp logout",
+    "memory": "project and user memory add",
+    "trust": "workspace trust grant",
+    "retention": "migrate --apply + backup create operations ledger"
+  },
+  "notCovered": [],
+  "captureCommands": [
+    "npm install codepunk-cli@0.1.2 --prefix {{NPM_PREFIX}} --ignore-scripts",
+    "models import --provider compat --base-url {{COMPAT_BASE_URL}} --api-key {{COMPAT_API_KEY}} --model compat-model",
+    "models set compat/compat-model",
+    "trust grant {{PROJECT}}",
+    "-p --cwd {{PROJECT}} \"First compat turn.\"",
+    "sessions list --json",
+    "-p --cwd {{PROJECT}} --fork <parent-session-id> \"Forked compat turn.\"",
+    "mcp add compat-auth --url http://127.0.0.1:48762/mcp",
+    "mcp logout compat-auth",
+    "memory add --scope project \"compat project note\"",
+    "memory add --scope user \"compat user note\"",
+    "migrate --apply",
+    "backup create --json"
+  ],
+  "files": [
+    {
+      "path": "home/config.toml",
+      "sha256": "be9bca840b1d08c20dccdf8376a09a58b181a3400d9a40cf4efe3ad53dc1afa5",
+      "bytes": 48
+    },
+    {
+      "path": "home/mcp-auth.json",
+      "sha256": "446acede942a1352fd5a22f8132f8ad79b0183170a65ee604cbdfb8248e78019",
+      "bytes": 36
+    },
+    {
+      "path": "home/mcp.toml",
+      "sha256": "51e16f640e64bef68d376711b50dac8acdeb8c8e57a669ec4066db983af57fd2",
+      "bytes": 57
+    },
+    {
+      "path": "home/memory/records.jsonl",
+      "sha256": "89c01ae5e7ed9a62d8f6bb74422a42c59bf94c6a44e20c3d545f384732f6d600",
+      "bytes": 450
+    },
+    {
+      "path": "home/models-store.json",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "bytes": 2
+    },
+    {
+      "path": "home/models.json",
+      "sha256": "f221d5467d4b4834e8fb7be097766354d046c0880f4061b39822af49e14f702e",
+      "bytes": 528
+    },
+    {
+      "path": "home/projects/dcc621d2105a8f19/memory/records.jsonl",
+      "sha256": "f4f9049703a0918c52840365e0ed0758c9cc96abb7cc94f56da668d4bf6472fc",
+      "bytes": 1117
+    },
+    {
+      "path": "home/projects/dcc621d2105a8f19/project.json",
+      "sha256": "ab78666a753c3f4286e009403f15de74b41ad3119d802303baab19591cf51bb2",
+      "bytes": 104
+    },
+    {
+      "path": "home/projects/dcc621d2105a8f19/sessions/01M8RFDWRMJWPEQVE16DXECK52/agent-state.json",
+      "sha256": "254b55b941d56e9c2b00e9f0218ac86d9ca9f6ccab3cd95d444001c4be8b8766",
+      "bytes": 16300
+    },
+    {
+      "path": "home/projects/dcc621d2105a8f19/sessions/01M8RFDWRMJWPEQVE16DXECK52/session-meta.json",
+      "sha256": "1c757268852e2355cea251ecd55458d4f0db0a9b2432a11671430eaa814b1378",
+      "bytes": 153
+    },
+    {
+      "path": "home/projects/dcc621d2105a8f19/sessions/01M8RFDWRMJWPEQVE16DXECK52/session.jsonl",
+      "sha256": "f1d2418c7eb5d0c1c40c2322955d32012a63157f8e74e4e563504bd07cd5b8c0",
+      "bytes": 3158
+    },
+    {
+      "path": "home/projects/dcc621d2105a8f19/sessions/01M8RFDYFG97SVSD5G8S1QG5CE/agent-state.json",
+      "sha256": "86190deeca2d9d261bc9402c0db1a726da01175a095c1a54ead6790837b83f88",
+      "bytes": 18602
+    },
+    {
+      "path": "home/projects/dcc621d2105a8f19/sessions/01M8RFDYFG97SVSD5G8S1QG5CE/session-meta.json",
+      "sha256": "5dadee33f28c485f117a8661d12708f7c77f32e28e2b2aedd6c15131befdbcec",
+      "bytes": 154
+    },
+    {
+      "path": "home/projects/dcc621d2105a8f19/sessions/01M8RFDYFG97SVSD5G8S1QG5CE/session.jsonl",
+      "sha256": "ec09dc3125664cd5fe0a086e79777e60dbb60526b8c447d8c9e48ce1c4484de5",
+      "bytes": 4605
+    },
+    {
+      "path": "home/retention/operations.jsonl",
+      "sha256": "012f0ce8e037160584c204a71c6e03616034ef0f9a59a3d17784f14de1d6beaf",
+      "bytes": 2158
+    },
+    {
+      "path": "home/state-version.json",
+      "sha256": "4b8894d57dfa621e534ef4eb25263e8f00254cbcb4327f1f98796314ac279dde",
+      "bytes": 19
+    },
+    {
+      "path": "home/trust.json",
+      "sha256": "29db4da75104b1202f142b6facc18c0d32f775d775b07df7261e169d19c72829",
+      "bytes": 26
+    },
+    {
+      "path": "home/workspace-trust.json",
+      "sha256": "f0b9e67667089c2aab7bccdf1a7a4b413fd4b96cda5e3e153c9314554bcdaab6",
+      "bytes": 173
+    },
+    {
+      "path": "project/.codepunk/.gitignore",
+      "sha256": "4e32d39ff6282b720f9e2608ed93070e5ec4605d24585cf5085a0f3cd47ced2f",
+      "bytes": 24
+    },
+    {
+      "path": "project/README.md",
+      "sha256": "33fa1be53fa7a6418d7aed82372c53737da32a67f7a46efa250852023543779b",
+      "bytes": 17
+    }
+  ],
+  "excludedCaptureArtifacts": [
+    "home/backups/** (duplicate snapshot created by backup create)",
+    "project/.git/** (source-control internals)",
+    "session.lock files (live locks are not compatibility data)",
+    "shadow-git/** (git pack/object internals)"
+  ]
+}
