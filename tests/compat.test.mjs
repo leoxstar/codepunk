@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { importCore, importSource } from "./support/core.mjs";
+import { importCore } from "./support/core.mjs";
 import {
   ensureBuilt,
   fixedClock,
@@ -13,9 +13,6 @@ import {
 } from "./support/helpers.mjs";
 
 const core = await importCore();
-const modelHistoryModule = await importSource(
-  "packages/cli/src/model-history.ts",
-);
 
 const CORPUS_ROOT = path.resolve(
   import.meta.dirname,
@@ -532,7 +529,7 @@ test("the restored 0.1.0 corpus reads its newly covered stores", async () => {
     }
     assert.deepEqual(placeholders, []);
 
-    const history = await modelHistoryModule.readModelHistory(restored.home);
+    const history = await core.readModelHistory(restored.home);
     assert.deepEqual(history, {
       recent: [],
       favorites: ["compat/compat-model"],
@@ -716,6 +713,31 @@ test("newer and malformed new stores are refused without rewriting", async () =>
       await fs.readFile(notificationPath, "utf8"),
       malformedNotifications,
     );
+
+    const historyPath = core.modelHistoryPath(restored.home);
+    const newerHistory = `${JSON.stringify({
+      version: 2,
+      recent: ["compat/compat-model"],
+      favorites: ["compat/compat-model"],
+    })}\n`;
+    await fs.writeFile(historyPath, newerHistory, "utf8");
+    await assert.rejects(
+      () => core.readModelHistory(restored.home),
+      (error) =>
+        error instanceof core.FormatVersionError &&
+        /model history version 2 is newer than supported 1/u.test(
+          error.message,
+        ),
+    );
+    await assert.rejects(
+      () => core.recordRecentModel(restored.home, "compat/other"),
+      (error) => error instanceof core.FormatVersionError,
+    );
+    await assert.rejects(
+      () => core.toggleFavoriteModel(restored.home, "compat/other"),
+      (error) => error instanceof core.FormatVersionError,
+    );
+    assert.equal(await fs.readFile(historyPath, "utf8"), newerHistory);
   });
 });
 

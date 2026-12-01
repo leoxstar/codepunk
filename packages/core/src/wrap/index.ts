@@ -34,6 +34,7 @@ import { evaluatePlanModeGate } from "../work/index.ts";
 import {
   acquireToolMutation,
   alreadyAppliedResult,
+  applyShellEscalations,
   approvalArguments,
   approvalFailure,
   approvalReason,
@@ -42,6 +43,7 @@ import {
   boundedApprovalPreview,
   canonicalShellArgv,
   coveragePreview,
+  createToolExecutionState,
   denyPlanMode,
   diffHash,
   diffPreview,
@@ -49,6 +51,7 @@ import {
   exactApprovalArgv,
   executionStateFor,
   extractTaintOrigin,
+  formatEscalatedApprovalReason,
   isShellTool,
   loopFingerprint,
   memoryEvidence,
@@ -61,7 +64,6 @@ import {
   resultText,
   resultWithBoundedOutput,
   shellCoverage,
-  shouldEscalateTaintedCall,
   snapshotFile,
   structuredNumber,
   structuredString,
@@ -84,6 +86,7 @@ import {
 import { deniedUserBashResult, wrapUserBashCommand } from "./user-bash.ts";
 
 export {
+  createToolExecutionState,
   deniedUserBashResult,
   wrapUserBashCommand,
   type AnyToolDefinition,
@@ -307,34 +310,25 @@ export async function wrapToolDefinition(
           argv: commandArgv,
           cwd: options.cwd,
         });
-        let finalDecision = gate.decision;
+        const scopedRule = gate.scoped_rule;
+        const escalated = applyShellEscalations({
+          tool: definition.name,
+          policyDecision: policy.decision,
+          decision: gate.decision,
+          consultApproval: gate.consult_approval,
+          scopedRule,
+          executionState,
+          ...(options.forceShellApproval !== undefined
+            ? { forceShellApproval: options.forceShellApproval }
+            : {}),
+        });
+        let finalDecision = escalated.decision;
         let finalRule = gate.rule;
         let finalRuleSha256 = gate.rule_sha256;
         let finalReason = gate.reason;
-        const scopedRule = gate.scoped_rule;
-        let consultApproval = gate.consult_approval;
-        let taintEscalated = false;
-        if (
-          executionState.taintedBy !== null &&
-          finalDecision !== "deny" &&
-          scopedRule === null &&
-          shouldEscalateTaintedCall(definition.name, policy.decision)
-        ) {
-          finalDecision = "ask";
-          consultApproval = true;
-          taintEscalated = true;
-        }
-        let degradedShellEscalated = false;
-        if (
-          options.forceShellApproval?.() === true &&
-          finalDecision !== "deny" &&
-          scopedRule === null &&
-          isShellTool(definition.name)
-        ) {
-          finalDecision = "ask";
-          consultApproval = true;
-          degradedShellEscalated = true;
-        }
+        const consultApproval = escalated.consultApproval;
+        const taintEscalated = escalated.taintEscalated;
+        const degradedShellEscalated = escalated.degradedShellEscalated;
         let budgetExceeded: EvidenceRecord["budget_exceeded"];
         const autonomyEvidence = () =>
           autonomy === null ? null : autonomy.evidence(scopedRule);
@@ -514,14 +508,12 @@ export async function wrapToolDefinition(
             options.networkAllowedDomains,
             options.networkDeniedDomains,
           );
-          const taintNotice =
-            taintEscalated && executionState.taintedBy !== null
-              ? `[taint guard: session ingested untrusted ${executionState.taintedBy.tool} output from ${executionState.taintedBy.source}] `
-              : "";
-          const degradedNotice = degradedShellEscalated
-            ? "[degraded unsandboxed shell: srt unavailable] "
-            : "";
-          const requestReason = `${taintNotice}${degradedNotice}${baseReason}`;
+          const requestReason = formatEscalatedApprovalReason({
+            baseReason,
+            taintEscalated,
+            degradedShellEscalated,
+            taintedBy: executionState.taintedBy,
+          });
           const reviewer = options.reviewer ?? null;
           let review: ReviewResult | null = null;
           if (

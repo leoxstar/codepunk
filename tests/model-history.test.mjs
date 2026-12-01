@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import test from "node:test";
 import { assertPrivateFile, withTempDirectory } from "./support/helpers.mjs";
-import { importSource } from "./support/core.mjs";
+import { importCore } from "./support/core.mjs";
 
-const historyModule = await importSource("packages/cli/src/model-history.ts");
+const historyModule = await importCore();
 
 test("model history starts empty and rejects malformed references", async () => {
   await withTempDirectory("codepunk-model-history-", async (root) => {
@@ -67,13 +67,29 @@ test("model history stays private and reports unreadable state", async () => {
     assert.deepEqual(corrupt.favorites, []);
     assert.match(corrupt.warning, /not valid JSON/u);
 
-    await fs.writeFile(
-      file,
-      JSON.stringify({ version: 2, recent: ["local/chat"], favorites: [] }),
+    const newerPayload = `${JSON.stringify({
+      version: 2,
+      recent: ["local/chat"],
+      favorites: ["local/future"],
+    })}\n`;
+    await fs.writeFile(file, newerPayload);
+    await assert.rejects(
+      () => historyModule.readModelHistory(root),
+      (error) =>
+        error instanceof historyModule.FormatVersionError &&
+        /model history version 2 is newer than supported 1/u.test(
+          error.message,
+        ),
     );
-    const newer = await historyModule.readModelHistory(root);
-    assert.deepEqual(newer.recent, []);
-    assert.match(newer.warning, /unsupported shape/u);
+    await assert.rejects(
+      () => historyModule.recordRecentModel(root, "local/other"),
+      (error) => error instanceof historyModule.FormatVersionError,
+    );
+    await assert.rejects(
+      () => historyModule.toggleFavoriteModel(root, "local/other"),
+      (error) => error instanceof historyModule.FormatVersionError,
+    );
+    assert.equal(await fs.readFile(file, "utf8"), newerPayload);
   });
 });
 

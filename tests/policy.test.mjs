@@ -1487,6 +1487,74 @@ test("legacy policy loads with a migration warning", async () => {
   });
 });
 
+test("mv checks source operands as write targets for sensitive, git, and outside paths", async () => {
+  await withTempDirectory("codepunk-policy-mv-", async (root) => {
+    const { projectRoot, paths } = await makeProject(root);
+    const benignMove = core.decidePolicy(
+      core.policyRequestForCall({
+        tool: "bash",
+        args: { command: "mv a.txt notes.txt" },
+        mode: "interactive",
+        cwd: projectRoot,
+        workspaceRoot: paths.deliveryRoot,
+        deliveryRoot: paths.deliveryRoot,
+        codepunkHome: paths.home,
+        writeSet: [projectRoot],
+      }),
+    );
+    assert.equal(benignMove.decision, "ask");
+    assert.notEqual(benignMove.approval_class, "sensitive");
+
+    const sensitiveMove = core.decidePolicy(
+      core.policyRequestForCall({
+        tool: "bash",
+        args: { command: "mv .env notes.txt" },
+        mode: "interactive",
+        cwd: projectRoot,
+        workspaceRoot: paths.deliveryRoot,
+        deliveryRoot: paths.deliveryRoot,
+        codepunkHome: paths.home,
+        writeSet: [projectRoot],
+      }),
+    );
+    assert.equal(sensitiveMove.decision, "ask");
+    assert.equal(sensitiveMove.approval_class, "sensitive");
+    assert.match(sensitiveMove.reason, /sensitive path requires approval/u);
+
+    const gitMove = core.decidePolicy(
+      core.policyRequestForCall({
+        tool: "bash",
+        args: { command: "mv .git/config notes.txt" },
+        mode: "interactive",
+        cwd: projectRoot,
+        workspaceRoot: paths.deliveryRoot,
+        deliveryRoot: paths.deliveryRoot,
+        codepunkHome: paths.home,
+        writeSet: [projectRoot],
+      }),
+    );
+    assert.equal(gitMove.decision, "deny");
+    assert.match(gitMove.reason, /git metadata is protected/u);
+
+    const outsideMove = core.decidePolicy(
+      core.policyRequestForCall({
+        tool: "bash",
+        args: {
+          command: `mv ${JSON.stringify(path.join(root, "outside.txt"))} notes.txt`,
+        },
+        mode: "interactive",
+        cwd: projectRoot,
+        workspaceRoot: paths.deliveryRoot,
+        deliveryRoot: paths.deliveryRoot,
+        codepunkHome: paths.home,
+        writeSet: [projectRoot],
+      }),
+    );
+    assert.equal(outsideMove.decision, "deny");
+    assert.match(outsideMove.reason, /outside the workspace/u);
+  });
+});
+
 test(
   "Windows absolute arguments keep their path separators",
   {

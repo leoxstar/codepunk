@@ -20,6 +20,7 @@ import {
 } from "../sandbox/index.ts";
 import { evaluatePlanModeGate } from "../work/index.ts";
 import {
+  applyShellEscalations,
   approvalFailure,
   approvalReason,
   baseRecord,
@@ -28,6 +29,7 @@ import {
   denyPlanMode,
   exactApprovalArgv,
   executionStateFor,
+  formatEscalatedApprovalReason,
   loopFingerprint,
   recordApprovalAnswer,
   resolveApprovalMode,
@@ -167,13 +169,27 @@ export async function wrapUserBashCommand(
     command,
     cwd: options.cwd,
   });
-  let finalDecision = gate.decision;
-  let finalRule = gate.rule;
-  let finalRuleSha256 = gate.rule_sha256;
-  let finalReason = gate.reason;
   const scopedRule = gate.scoped_rule;
   let budgetExceeded: EvidenceRecord["budget_exceeded"];
   const executionState = executionStateFor(options);
+  const escalated = applyShellEscalations({
+    tool: "user_bash",
+    policyDecision: policy.decision,
+    decision: gate.decision,
+    consultApproval: gate.consult_approval,
+    scopedRule,
+    executionState,
+    ...(options.forceShellApproval !== undefined
+      ? { forceShellApproval: options.forceShellApproval }
+      : {}),
+  });
+  let finalDecision = escalated.decision;
+  let finalRule = gate.rule;
+  let finalRuleSha256 = gate.rule_sha256;
+  let finalReason = gate.reason;
+  const consultApproval = escalated.consultApproval;
+  const taintEscalated = escalated.taintEscalated;
+  const degradedShellEscalated = escalated.degradedShellEscalated;
   const loopArgv = canonicalShellArgv("user_bash", {}, command);
   const autonomyEvidence = () =>
     autonomy === null ? null : autonomy.evidence(scopedRule);
@@ -260,17 +276,24 @@ export async function wrapUserBashCommand(
     }
   }
 
-  if (finalDecision !== "deny" && gate.consult_approval) {
+  if (finalDecision !== "deny" && consultApproval) {
     const approvalArgv = exactApprovalArgv("user_bash", command, null);
-    const requestReason = approvalReason(
+    const baseReason = approvalReason(
       policy,
       gate.reason,
       options.networkAllowedDomains,
       options.networkDeniedDomains,
     );
+    const requestReason = formatEscalatedApprovalReason({
+      baseReason,
+      taintEscalated,
+      degradedShellEscalated,
+      taintedBy: executionState.taintedBy,
+    });
     const reviewer = options.reviewer ?? null;
     let review: ReviewResult | null = null;
     if (
+      !taintEscalated &&
       reviewer !== null &&
       approvalMode === "auto" &&
       gate.rule !== "scoped.unmatched" &&

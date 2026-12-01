@@ -564,44 +564,50 @@ export class DaemonServer {
       }
     >,
   ): Promise<DaemonControlResult> {
-    const common = request.params;
-    const prompt =
-      "prompt" in common && typeof common.prompt === "string"
-        ? common.prompt
-        : "";
-    const action = {
-      sessionId: common.session_id,
-      message: "message" in common ? common.message : "",
-      reason: common.reason,
-      writerLease: common.writer_lease,
-    };
     switch (request.method) {
       case "session/run":
         return this.control.run({
-          sessionId: common.session_id,
-          prompt,
-          reason: action.reason,
-          writerLease: common.writer_lease,
+          sessionId: request.params.session_id,
+          prompt: request.params.prompt,
+          reason: request.params.reason,
+          writerLease: request.params.writer_lease,
         });
       case "session/steer":
-        return this.control.steer(action);
+        return this.control.steer({
+          sessionId: request.params.session_id,
+          message: request.params.message,
+          reason: request.params.reason,
+          writerLease: request.params.writer_lease,
+        });
       case "session/stop":
-        return this.control.stop(action);
+        return this.control.stop({
+          sessionId: request.params.session_id,
+          message: "",
+          reason: request.params.reason,
+          writerLease: request.params.writer_lease,
+        });
       case "session/plan":
-        return this.control.plan(action);
+        return this.control.plan({
+          sessionId: request.params.session_id,
+          message: request.params.plan,
+          reason: request.params.reason,
+          writerLease: request.params.writer_lease,
+        });
       case "session/goal":
-        return this.control.goal(action);
+        return this.control.goal({
+          sessionId: request.params.session_id,
+          message: request.params.goal,
+          reason: request.params.reason,
+          writerLease: request.params.writer_lease,
+        });
       case "session/approve":
-        if (!("approval_id" in common) || !("nonce_sha256" in common)) {
-          throw new Error("approval fields are missing");
-        }
         return this.control.approve({
-          sessionId: common.session_id,
-          approvalId: common.approval_id,
-          nonceSha256: common.nonce_sha256,
-          approved: common.approved,
-          reason: common.reason,
-          writerLease: common.writer_lease,
+          sessionId: request.params.session_id,
+          approvalId: request.params.approval_id,
+          nonceSha256: request.params.nonce_sha256,
+          approved: request.params.approved,
+          reason: request.params.reason,
+          writerLease: request.params.writer_lease,
         });
     }
   }

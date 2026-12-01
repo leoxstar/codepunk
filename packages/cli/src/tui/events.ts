@@ -9,8 +9,11 @@ import type {
   SessionShutdownEvent,
   ThinkingLevelSelectEvent,
 } from "@earendil-works/pi-coding-agent";
-import { isFallbackModel, writeUserThinkingSelection } from "codepunk-core";
-import { recordRecentModel } from "../model-history.ts";
+import {
+  isFallbackModel,
+  recordRecentModel,
+  writeUserThinkingSelection,
+} from "codepunk-core";
 import { physicalModel } from "./chrome/model.ts";
 import { refreshStatus } from "./chrome/statusline.ts";
 import { refreshWelcomeWidget } from "./chrome/welcome.ts";

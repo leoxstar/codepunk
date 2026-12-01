@@ -224,7 +224,7 @@ function inputModalities(
 
 function globMatches(pattern: string, value: string): boolean {
   const expression = pattern
-    .replace(/[.+^${}()|[\]\\]/gu, "\\$&")
+    .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
     .replaceAll("\\*", ".*")
     .replaceAll("\\?", ".");
   return new RegExp(`^${expression}$`, "u").test(value);

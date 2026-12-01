@@ -352,10 +352,12 @@ export {
   type GoalControllerOptions,
 } from "./session/goal.ts";
 export {
+  createToolExecutionState,
   deniedUserBashResult,
   wrapToolDefinition,
   wrapToolDefinitions,
   wrapUserBashCommand,
+  type ToolExecutionState,
   type ToolWrapOptions,
 } from "./wrap/index.ts";
 export {
@@ -768,6 +770,18 @@ export {
   type SubagentModelLease,
   type SubagentModelPool,
 } from "./model/roles.ts";
+export {
+  FAVORITE_MODEL_LIMIT,
+  MODEL_HISTORY_VERSION,
+  RECENT_MODEL_LIMIT,
+  isModelReference,
+  modelHistoryPath,
+  nextRecentModel,
+  readModelHistory,
+  recordRecentModel,
+  toggleFavoriteModel,
+  type ModelHistory,
+} from "./model/history.ts";
 export {
   MAX_PLUGIN_BYTES,
   PluginError,

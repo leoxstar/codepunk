@@ -1,15 +1,14 @@
 import {
+  RECOMMENDED_SETUP_PROVIDERS,
   nextRecentModel,
   readModelHistory,
-  toggleFavoriteModel,
-} from "../../model-history.ts";
-import {
-  RECOMMENDED_SETUP_PROVIDERS,
   resolveModelSelection,
   setConfiguredModel,
   setProviderAuthCredential,
   resolveConfiguredModel,
+  toggleFavoriteModel,
   type CodepunkRuntime,
+  type ModelHistory,
 } from "codepunk-core";
 import type {
   ExtensionCommandContext,
@@ -309,7 +308,16 @@ export async function showModelHistoryPicker(
   context: ExtensionContext,
   runtime: CodepunkRuntime,
 ): Promise<ModelPickerResult> {
-  const history = await readModelHistory(runtime.paths.home);
+  let history: ModelHistory;
+  try {
+    history = await readModelHistory(runtime.paths.home);
+  } catch (error) {
+    context.ui.notify(
+      error instanceof Error ? error.message : String(error),
+      "warning",
+    );
+    return "empty";
+  }
   if (history.warning !== null) {
     context.ui.notify(history.warning, "warning");
   }
@@ -402,7 +410,16 @@ export async function cycleRecentModel(
     context.ui.notify("codepunk runtime is not ready", "error");
     return;
   }
-  const history = await readModelHistory(runtime.paths.home);
+  let history: ModelHistory;
+  try {
+    history = await readModelHistory(runtime.paths.home);
+  } catch (error) {
+    context.ui.notify(
+      error instanceof Error ? error.message : String(error),
+      "warning",
+    );
+    return;
+  }
   if (history.warning !== null) {
     context.ui.notify(history.warning, "warning");
   }

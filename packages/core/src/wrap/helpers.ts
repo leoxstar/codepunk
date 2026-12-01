@@ -50,20 +50,26 @@ export function resolveSandbox(
 
 const executionStates = new WeakMap<object, ToolExecutionState>();
 
+export function createToolExecutionState(
+  runId: string | null = null,
+): ToolExecutionState {
+  return {
+    runId,
+    usedToolCalls: 0,
+    wallStartedAt: performance.now(),
+    lastLoopFingerprint: null,
+    repeatCount: 0,
+    idempotentResults: new Map(),
+    taintedBy: null,
+  };
+}
+
 export function executionStateFor(
   options: ToolWrapOptions,
 ): ToolExecutionState {
-  let state = executionStates.get(options);
+  let state = options.executionState ?? executionStates.get(options);
   if (state === undefined) {
-    state = {
-      runId: null,
-      usedToolCalls: 0,
-      wallStartedAt: performance.now(),
-      lastLoopFingerprint: null,
-      repeatCount: 0,
-      idempotentResults: new Map(),
-      taintedBy: null,
-    };
+    state = createToolExecutionState();
     executionStates.set(options, state);
   }
   if (state.runId !== options.runId) {
@@ -74,6 +80,65 @@ export function executionStateFor(
     state.repeatCount = 0;
   }
   return state;
+}
+
+export interface ShellEscalationResult {
+  decision: Decision;
+  consultApproval: boolean;
+  taintEscalated: boolean;
+  degradedShellEscalated: boolean;
+}
+
+export function applyShellEscalations(input: {
+  tool: string;
+  policyDecision: Decision;
+  decision: Decision;
+  consultApproval: boolean;
+  scopedRule: unknown;
+  executionState: ToolExecutionState;
+  forceShellApproval?: () => boolean;
+}): ShellEscalationResult {
+  let decision = input.decision;
+  let consultApproval = input.consultApproval;
+  let taintEscalated = false;
+  if (
+    input.executionState.taintedBy !== null &&
+    decision !== "deny" &&
+    input.scopedRule === null &&
+    shouldEscalateTaintedCall(input.tool, input.policyDecision)
+  ) {
+    decision = "ask";
+    consultApproval = true;
+    taintEscalated = true;
+  }
+  let degradedShellEscalated = false;
+  if (
+    input.forceShellApproval?.() === true &&
+    decision !== "deny" &&
+    input.scopedRule === null &&
+    isShellTool(input.tool)
+  ) {
+    decision = "ask";
+    consultApproval = true;
+    degradedShellEscalated = true;
+  }
+  return { decision, consultApproval, taintEscalated, degradedShellEscalated };
+}
+
+export function formatEscalatedApprovalReason(input: {
+  baseReason: string;
+  taintEscalated: boolean;
+  degradedShellEscalated: boolean;
+  taintedBy: TaintOrigin | null;
+}): string {
+  const taintNotice =
+    input.taintEscalated && input.taintedBy !== null
+      ? `[taint guard: session ingested untrusted ${input.taintedBy.tool} output from ${input.taintedBy.source}] `
+      : "";
+  const degradedNotice = input.degradedShellEscalated
+    ? "[degraded unsandboxed shell: srt unavailable] "
+    : "";
+  return `${taintNotice}${degradedNotice}${input.baseReason}`;
 }
 
 export function extractTaintOrigin(

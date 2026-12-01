@@ -672,3 +672,119 @@ test("test runner output folding keeps bottom failures visible while preserving 
   assert.match(savedRaw, /passing suite case #95/u);
   assert.equal(record.output_sha256, core.outputSha(savedRaw));
 });
+
+test("shared executionState enforces budget across derived wrapOptions objects", async () => {
+  const paths = await setup();
+  const ledger = await core.EvidenceLedger.open(paths.evidence);
+  const executionState = core.createToolExecutionState("run-shared");
+  const events = [];
+  let executions = 0;
+  const readDef = {
+    name: "read",
+    label: "read",
+    description: "read a file",
+    parameters: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+      additionalProperties: false,
+    },
+    async execute() {
+      executions += 1;
+      return {
+        content: [{ type: "text", text: "ok\n" }],
+        details: {},
+      };
+    },
+  };
+  const baseOptions = wrapOptions(paths, {
+    ledger,
+    runId: "run-shared",
+    executionState,
+    budget: { maxToolCalls: 2 },
+    onExecutionEvent: (kind, data) => {
+      events.push({ kind, data });
+    },
+  });
+
+  // Simulate plugin calls creating a fresh spread of wrapOptions on every call.
+  const call1 = await core.wrapToolDefinition(readDef, { ...baseOptions });
+  const call2 = await core.wrapToolDefinition(readDef, { ...baseOptions });
+  const call3 = await core.wrapToolDefinition(readDef, { ...baseOptions });
+
+  await call1.execute("c1", { path: "note-1.txt" }, undefined, undefined, {});
+  await call2.execute("c2", { path: "note-2.txt" }, undefined, undefined, {});
+  const third = await call3.execute(
+    "c3",
+    { path: "note-3.txt" },
+    undefined,
+    undefined,
+    {},
+  );
+
+  assert.equal(executions, 2);
+  assert.match(third.content[0].text, /tool call budget exhausted \(2\/2\)/u);
+  assert.equal(
+    events.some((entry) => entry.kind === "budget/exceeded"),
+    true,
+  );
+});
+
+test("wrapUserBashCommand enforces taint and degraded-shell approval escalations", async () => {
+  const paths = await setup();
+  const ledger = await core.EvidenceLedger.open(paths.evidence);
+  let sandboxExecutions = 0;
+  const sandbox = fakeSandbox(() => {
+    sandboxExecutions += 1;
+  });
+  const executionState = core.createToolExecutionState("run-user-bash");
+  executionState.taintedBy = { tool: "web_fetch", source: "example.com" };
+
+  const approvalRequests = [];
+  const approval = new core.ApprovalBroker({ workspaceTrusted: true });
+  approval.registerChannel({
+    id: "tui-user-bash-test",
+    kind: "tui",
+    isTTY: true,
+    async ask(req) {
+      approvalRequests.push(req);
+      return {
+        request_id: req.request_id,
+        answer: "deny",
+        scope: "once",
+        channel: "tui",
+        channel_id: req.channel_id,
+        nonce_sha256: req.nonce_sha256,
+        worker_id: req.worker_id,
+        session_id: req.session_id,
+        tool_call_id: req.tool_call_id,
+        answered_at: new Date().toISOString(),
+      };
+    },
+  });
+
+  const result = await core.wrapUserBashCommand(
+    "touch temp.txt",
+    "call-user-bash-taint",
+    wrapOptions(paths, {
+      ledger,
+      sandbox,
+      runId: "run-user-bash",
+      executionState,
+      approvalMode: "allow",
+      forceShellApproval: () => true,
+      approval,
+    }),
+  );
+  assert.equal(sandboxExecutions, 0);
+  assert.equal(result.result.exitCode, 1);
+  assert.equal(approvalRequests.length, 1);
+  assert.match(
+    approvalRequests[0].reason,
+    /taint guard: session ingested untrusted web_fetch/u,
+  );
+  assert.match(
+    approvalRequests[0].reason,
+    /degraded unsandboxed shell: srt unavailable/u,
+  );
+});

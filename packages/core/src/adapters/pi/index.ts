@@ -38,6 +38,7 @@ import {
 } from "../../tools/index.ts";
 import { readWorkState } from "../../work/index.ts";
 import {
+  createToolExecutionState,
   wrapToolDefinition,
   wrapToolDefinitions,
   type ToolWrapOptions,
@@ -386,10 +387,12 @@ export async function createPiHost(
     assertRegistry: () => {},
   };
 
+  const executionState = createToolExecutionState(currentRunId);
   const wrapOptions: ToolWrapOptions = {
     ...options,
     cwd,
     runId: currentRunId,
+    executionState,
     ...(options.disableUserBash !== undefined
       ? { disableUserBash: options.disableUserBash }
       : {}),

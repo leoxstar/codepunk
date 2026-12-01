@@ -1894,3 +1894,79 @@ test("summary usage survives larger Pi session counters", () => {
     cost_total: 0.000009,
   });
 });
+
+test("importProviderModels applies wildcard * and ? filters accurately", async () => {
+  await withTempDirectory("codepunk-model-glob-", async (root) => {
+    const { paths } = await makeProject(root);
+    const server = http.createServer((_req, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          data: [
+            { id: "gpt-4o", name: "GPT-4o" },
+            { id: "gpt-5-mini", name: "GPT-5 Mini" },
+            { id: "claude-4-sonnet", name: "Claude 4 Sonnet" },
+            { id: "claude-40-sonnet", name: "Claude 40 Sonnet" },
+            { id: "llama-3", name: "Llama 3" },
+          ],
+        }),
+      );
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      assert.ok(address && typeof address === "object");
+      const result = await core.importProviderModels(paths, {
+        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        providerId: "filtered",
+        api: "openai-responses",
+        apiKey: "filtered-key",
+        models: ["gpt-*", "claude-?-sonnet"],
+      });
+      assert.deepEqual(
+        result.models.map((entry) => entry.id),
+        ["claude-4-sonnet", "gpt-4o", "gpt-5-mini"],
+      );
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+test("openModelRuntime fails closed when config.toml is malformed or has an invalid credential_store", async () => {
+  await withTempDirectory("codepunk-auth-fail-closed-", async (root) => {
+    const { paths } = await makeProject(root);
+    const configPath = path.join(paths.home, "config.toml");
+
+    await fs.writeFile(configPath, '[model\ncredential_store = "keychain"\n', {
+      mode: 0o600,
+    });
+    await assert.rejects(
+      () => core.openModelRuntime(paths),
+      (error) =>
+        error.code === "auth_failed" &&
+        /cannot parse .*config\.toml/u.test(error.message),
+    );
+    await assert.rejects(
+      () =>
+        core.setProviderAuthCredential(paths, "openai", {
+          type: "api_key",
+          key: "sk-must-not-downgrade",
+        }),
+      (error) => error.code === "auth_failed",
+    );
+    await assert.rejects(fs.access(path.join(paths.home, "auth.json")), {
+      code: "ENOENT",
+    });
+
+    await fs.writeFile(configPath, '[model]\ncredential_store = "bogus"\n', {
+      mode: 0o600,
+    });
+    await assert.rejects(
+      () => core.openModelRuntime(paths),
+      (error) =>
+        error.code === "auth_failed" &&
+        /model\.credential_store must be/u.test(error.message),
+    );
+  });
+});

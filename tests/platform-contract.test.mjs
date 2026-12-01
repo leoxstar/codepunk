@@ -84,3 +84,19 @@ test(
     });
   },
 );
+
+test("atomicWriteFile does not leak temporary paths into the private-file stamp cache", async () => {
+  const { atomicWriteFile, stampedPrivateFileCacheSize } = await importSource(
+    "packages/core/src/platform/fs.ts",
+  );
+  await withTempDirectory("codepunk-atomic-cache-", async (root) => {
+    const target = path.join(root, "state.json");
+    await atomicWriteFile(target, '{"step":0}\n', 0o600);
+    const afterFirst = stampedPrivateFileCacheSize();
+    for (let step = 1; step <= 25; step += 1) {
+      await atomicWriteFile(target, `{"step":${step}}\n`, 0o600);
+    }
+    const afterMany = stampedPrivateFileCacheSize();
+    assert.equal(afterMany, afterFirst);
+  });
+});

@@ -669,10 +669,10 @@ export function addMutationTargets(scan: ShellScan): void {
       scan.writeTargets.push(destination);
     }
     if (firstWord === "mv") {
-      for (const word of words
-        .slice(1)
-        .filter((word) => !word.startsWith("-"))) {
-        scan.writeTargets.push(word);
+      for (const word of words.slice(0, -1)) {
+        if (word.length > 0) {
+          scan.writeTargets.push(word);
+        }
       }
     }
     return;

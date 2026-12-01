@@ -167,8 +167,21 @@ async function ensureWindowsPrivateAcl(
  * paths constantly; re-stamping the exact path and mode is redundant
  * because the verified stamp ran earlier in this process.
  */
+const MAX_STAMPED_CACHE_ENTRIES = 4_096;
 const stampedPrivateDirs = new Set<string>();
 const stampedPrivateFiles = new Set<string>();
+
+function rememberStampedPath(cache: Set<string>, key: string): void {
+  if (cache.size >= MAX_STAMPED_CACHE_ENTRIES) {
+    cache.clear();
+  }
+  cache.add(key);
+}
+
+/** @internal Exposed for leak regression checks. */
+export function stampedPrivateFileCacheSize(): number {
+  return stampedPrivateFiles.size;
+}
 
 export async function ensurePrivateDir(directory: string): Promise<void> {
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -177,7 +190,7 @@ export async function ensurePrivateDir(directory: string): Promise<void> {
   }
   if (process.platform === "win32") {
     await ensureWindowsPrivateAcl(directory, { directory: true });
-    stampedPrivateDirs.add(directory);
+    rememberStampedPath(stampedPrivateDirs, directory);
     return;
   }
   try {
@@ -185,7 +198,19 @@ export async function ensurePrivateDir(directory: string): Promise<void> {
   } catch {
     // The directory may live on a filesystem without POSIX mode support.
   }
-  stampedPrivateDirs.add(directory);
+  rememberStampedPath(stampedPrivateDirs, directory);
+}
+
+async function stampPrivateFile(filePath: string, mode: number): Promise<void> {
+  if (process.platform !== "win32") {
+    try {
+      await fs.chmod(filePath, mode);
+    } catch {
+      // The file may live on a filesystem without POSIX mode support.
+    }
+    return;
+  }
+  await ensureWindowsPrivateAcl(filePath, { directory: false });
 }
 
 export async function ensurePrivateFile(
@@ -193,23 +218,11 @@ export async function ensurePrivateFile(
   mode = 0o600,
 ): Promise<void> {
   const key = `${filePath}\0${mode}`;
-  if (process.platform !== "win32") {
-    if (stampedPrivateFiles.has(key)) {
-      return;
-    }
-    try {
-      await fs.chmod(filePath, mode);
-    } catch {
-      // The file may live on a filesystem without POSIX mode support.
-    }
-    stampedPrivateFiles.add(key);
-    return;
-  }
   if (stampedPrivateFiles.has(key)) {
     return;
   }
-  await ensureWindowsPrivateAcl(filePath, { directory: false });
-  stampedPrivateFiles.add(key);
+  await stampPrivateFile(filePath, mode);
+  rememberStampedPath(stampedPrivateFiles, key);
 }
 
 const V9FS_SUPER_MAGIC = 0x01021997;
@@ -301,7 +314,7 @@ export async function atomicWriteBytes(
         handle = undefined;
         const privateFile = enforcePrivateAcl && (mode & 0o077) === 0;
         if (privateFile) {
-          await ensurePrivateFile(tempPath, mode);
+          await stampPrivateFile(tempPath, mode);
         }
         await fs.rename(tempPath, filePath);
         if (privateFile) {

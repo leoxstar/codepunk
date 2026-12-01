@@ -1194,6 +1194,131 @@ test(
   },
 );
 
+test(
+  "session/plan and session/goal forward their plan and goal payloads to control",
+  {
+    skip: UNIX_SOCKET_SKIP,
+  },
+  async () => {
+    await withTempDirectory("codepunk-daemon-plan-goal-", async (root) => {
+      const { project, paths } = await makeDaemonProject(root);
+      const store = await seedSession(paths, project);
+      const received = [];
+      const writerLease = {
+        session_id: store.sessionId,
+        run_id: "run-plan-goal",
+        token: "lease-token-plan-goal",
+        channel_id: "channel-plan-goal",
+        expires_at: "2099-01-01T00:00:00.000Z",
+      };
+      const stubControl = {
+        run: async () => {
+          throw new Error("unexpected run");
+        },
+        steer: async () => {
+          throw new Error("unexpected steer");
+        },
+        stop: async () => {
+          throw new Error("unexpected stop");
+        },
+        approve: async () => {
+          throw new Error("unexpected approve");
+        },
+        plan: async (action) => {
+          received.push({ method: "session/plan", action });
+          return {
+            session_id: action.sessionId,
+            run_id: writerLease.run_id,
+            writer_lease: writerLease,
+            events: [
+              {
+                type: "codepunk/daemon-control-event",
+                version: protocol.DAEMON_PROTOCOL_VERSION,
+                session_id: action.sessionId,
+                run_id: writerLease.run_id,
+                seq: 1,
+                kind: "control/message",
+                reason: action.message,
+              },
+            ],
+          };
+        },
+        goal: async (action) => {
+          received.push({ method: "session/goal", action });
+          return {
+            session_id: action.sessionId,
+            run_id: writerLease.run_id,
+            writer_lease: writerLease,
+            events: [
+              {
+                type: "codepunk/daemon-control-event",
+                version: protocol.DAEMON_PROTOCOL_VERSION,
+                session_id: action.sessionId,
+                run_id: writerLease.run_id,
+                seq: 2,
+                kind: "control/message",
+                reason: action.message,
+              },
+            ],
+          };
+        },
+      };
+      const server = await core.DaemonServer.start({
+        paths,
+        control: stubControl,
+        scopes: [
+          "daemon:read",
+          "sessions:read",
+          "runs:write",
+          "plan:write",
+          "goal:write",
+        ],
+      });
+      try {
+        const planResponse = await rawRequest(
+          server.socketPath,
+          request("session/plan", {
+            session_id: store.sessionId,
+            plan: "step 1: isolate state machine",
+            reason: "plan test",
+            writer_lease: writerLease,
+          }),
+        );
+        assert.equal(planResponse.ok, true, JSON.stringify(planResponse));
+        assert.equal(
+          planResponse.result.events[0].reason,
+          "step 1: isolate state machine",
+        );
+
+        const goalResponse = await rawRequest(
+          server.socketPath,
+          request("session/goal", {
+            session_id: store.sessionId,
+            goal: "eliminate all P0 concurrency bugs",
+            reason: "goal test",
+            writer_lease: writerLease,
+          }),
+        );
+        assert.equal(goalResponse.ok, true, JSON.stringify(goalResponse));
+        assert.equal(
+          goalResponse.result.events[0].reason,
+          "eliminate all P0 concurrency bugs",
+        );
+
+        assert.deepEqual(
+          received.map((entry) => [entry.method, entry.action.message]),
+          [
+            ["session/plan", "step 1: isolate state machine"],
+            ["session/goal", "eliminate all P0 concurrency bugs"],
+          ],
+        );
+      } finally {
+        await server.close();
+      }
+    });
+  },
+);
+
 test("codepunk pin falls back to the store when no daemon is listening", async () => {
   await withTempDirectory("cp2-", async (root) => {
     const { project, home, paths } = await makeDaemonProject(root);

@@ -81,6 +81,12 @@ export interface ToolWrapOptions {
   codepunkHome: string;
   sessionId: string;
   runId: string;
+  /**
+   * Optional shared per-host execution state (budget, loop guard, taint,
+   * mutation idempotency). Pass an explicit instance when wrapping derived
+   * options objects (e.g. plugin tool calls) so state stays shared across them.
+   */
+  executionState?: ToolExecutionState;
   taskId?: string | null;
   writeSet?: readonly string[];
   readableSkillFiles?: readonly string[];

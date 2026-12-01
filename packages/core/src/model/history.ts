@@ -1,6 +1,8 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { SCHEMA_VERSIONS } from "codepunk-protocol";
+import { checkStoreVersion } from "../compat/index.ts";
+import { atomicWriteFile } from "../platform/fs.ts";
 
 export const MODEL_HISTORY_VERSION = SCHEMA_VERSIONS.modelHistory;
 export const RECENT_MODEL_LIMIT = 10;
@@ -80,17 +82,13 @@ export async function readModelHistory(home: string): Promise<ModelHistory> {
       "model history is not valid JSON; recent and favorite models were ignored",
     );
   }
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    Array.isArray(parsed) ||
-    (parsed as Record<string, unknown>)["version"] !== MODEL_HISTORY_VERSION
-  ) {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return emptyHistory(
       "model history has an unsupported shape; recent and favorite models were ignored",
     );
   }
   const record = parsed as Record<string, unknown>;
+  checkStoreVersion("model history", record["version"], MODEL_HISTORY_VERSION);
   return {
     recent: uniqueReferences(record["recent"], RECENT_MODEL_LIMIT),
     favorites: uniqueReferences(record["favorites"], FAVORITE_MODEL_LIMIT),
@@ -103,22 +101,12 @@ async function writeModelHistory(
   history: Pick<ModelHistory, "recent" | "favorites">,
 ): Promise<void> {
   const filePath = modelHistoryPath(home);
-  const temporary = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   const value: StoredModelHistory = {
     version: MODEL_HISTORY_VERSION,
     recent: history.recent,
     favorites: history.favorites,
   };
-  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  try {
-    await fs.writeFile(temporary, `${JSON.stringify(value)}\n`, {
-      mode: 0o600,
-    });
-    await fs.rename(temporary, filePath);
-  } catch (error) {
-    await fs.rm(temporary, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await atomicWriteFile(filePath, `${JSON.stringify(value)}\n`, 0o600);
 }
 
 export async function recordRecentModel(

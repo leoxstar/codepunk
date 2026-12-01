@@ -84,24 +84,59 @@ export interface CredentialKeychainMigrationResult {
 async function readUserCredentialStoreMode(
   home: string,
 ): Promise<CredentialStoreMode> {
+  const configPath = path.join(home, "config.toml");
+  let raw: string;
   try {
-    const raw = await fs.readFile(path.join(home, "config.toml"), "utf8");
-    const parsed = parseToml(raw);
-    const modelTable = parsed["model"];
-    if (
-      modelTable !== null &&
-      typeof modelTable === "object" &&
-      !Array.isArray(modelTable)
-    ) {
-      const mode = (modelTable as Record<string, unknown>)["credential_store"];
-      if (mode === "file" || mode === "keychain" || mode === "auto") {
-        return mode;
-      }
+    raw = await fs.readFile(configPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return "file";
     }
-  } catch {
-    // Fall back to default "file" mode when config.toml is absent or unreadable here.
+    throw new ModelError(
+      "auth_failed",
+      `cannot read ${configPath} to determine model.credential_store: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      { cause: error },
+    );
   }
-  return "file";
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseToml(raw);
+  } catch (error) {
+    throw new ModelError(
+      "auth_failed",
+      `cannot parse ${configPath} to determine model.credential_store: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      { cause: error },
+    );
+  }
+  const modelTable = parsed["model"];
+  if (modelTable === undefined) {
+    return "file";
+  }
+  if (
+    modelTable === null ||
+    typeof modelTable !== "object" ||
+    Array.isArray(modelTable)
+  ) {
+    throw new ModelError(
+      "auth_failed",
+      `${configPath}: [model] must be a table`,
+    );
+  }
+  const mode = (modelTable as Record<string, unknown>)["credential_store"];
+  if (mode === undefined) {
+    return "file";
+  }
+  if (mode === "file" || mode === "keychain" || mode === "auto") {
+    return mode;
+  }
+  throw new ModelError(
+    "auth_failed",
+    `${configPath}: model.credential_store must be "file", "keychain", or "auto" (found ${JSON.stringify(mode)})`,
+  );
 }
 
 /**
@@ -167,7 +202,21 @@ export class LockedAuthStore implements CredentialStore {
         `${this.authPath} must contain a JSON object keyed by provider`,
       );
     }
-    return parsed as Record<string, StoredCredentialEntry>;
+    const record = parsed as Record<string, unknown>;
+    for (const [providerId, entry] of Object.entries(record)) {
+      if (
+        entry === null ||
+        typeof entry !== "object" ||
+        Array.isArray(entry) ||
+        typeof (entry as Record<string, unknown>)["type"] !== "string"
+      ) {
+        throw new ModelError(
+          "auth_failed",
+          `${this.authPath} contains an invalid credential entry for ${providerId}`,
+        );
+      }
+    }
+    return record as Record<string, StoredCredentialEntry>;
   }
 
   private async writeDocument(
