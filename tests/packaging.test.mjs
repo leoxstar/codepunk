@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -180,34 +181,195 @@ test("packed CLI installs standalone, runs, doctors, and uninstalls from a clean
 
     const project = path.join(root, "project");
     const home = path.join(root, "home");
+    const outside = path.join(root, "outside");
     await fs.mkdir(project);
     await fs.mkdir(home);
+    await fs.mkdir(outside);
+    await fs.writeFile(path.join(project, "README.md"), "# Demo\n");
+    await fs.writeFile(path.join(outside, "secret.txt"), "top-secret\n");
+    const baseEnv = {
+      ...process.env,
+      CODEPUNK_HOME: home,
+      PATH:
+        process.platform === "win32"
+          ? [
+              path.dirname(process.execPath),
+              path.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32"),
+            ].join(path.delimiter)
+          : `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+      NO_COLOR: "1",
+      PI_OFFLINE: "1",
+    };
     let doctor;
     try {
       doctor = await execFilePortable(bin, ["doctor"], {
         cwd: project,
-        env: {
-          ...process.env,
-          CODEPUNK_HOME: home,
-          PATH:
-            process.platform === "win32"
-              ? [
-                  path.dirname(process.execPath),
-                  path.join(
-                    process.env["SystemRoot"] ?? "C:\\Windows",
-                    "System32",
-                  ),
-                ].join(path.delimiter)
-              : `${path.dirname(process.execPath)}:/usr/bin:/bin`,
-          NO_COLOR: "1",
-          PI_OFFLINE: "1",
-        },
+        env: baseEnv,
       });
     } catch (error) {
       doctor = error;
     }
     const output = `${doctor.stdout ?? ""}${doctor.stderr ?? ""}`;
     assert.match(output, /doctor:/u);
+
+    // Real functional smoke on the standalone installed binary:
+    // config, permissions why (allow + escape deny), trust, memory, MCP
+    // CRUD + duplicate-header rejection, and ACP stdio JSON-RPC handshake.
+    const cfgPath = await execFilePortable(bin, ["config", "path"], {
+      cwd: project,
+      env: baseEnv,
+    });
+    assert.ok(cfgPath.stdout.trim().length > 0);
+
+    const whyDeny = await execFilePortable(
+      bin,
+      ["permissions", "why", "--", "cp -t ../outside README.md"],
+      { cwd: project, env: baseEnv },
+    );
+    assert.match(whyDeny.stdout, /deny/iu);
+
+    await execFilePortable(
+      bin,
+      ["trust", "grant", ".", "--resources", "config,policy,skills"],
+      { cwd: project, env: baseEnv },
+    );
+    const trustStatus = await execFilePortable(
+      bin,
+      ["trust", "status", "--json"],
+      { cwd: project, env: baseEnv },
+    );
+    assert.equal(JSON.parse(trustStatus.stdout).trusted, true);
+    await execFilePortable(bin, ["trust", "revoke", "."], {
+      cwd: project,
+      env: baseEnv,
+    });
+
+    await execFilePortable(
+      bin,
+      ["memory", "add", "verify installed packaging binary"],
+      { cwd: project, env: baseEnv },
+    );
+    const memList = await execFilePortable(bin, ["memory", "list"], {
+      cwd: project,
+      env: baseEnv,
+    });
+    assert.match(memList.stdout, /verify installed packaging binary/u);
+
+    await execFilePortable(
+      bin,
+      [
+        "mcp",
+        "add",
+        "smoke-http",
+        "--url",
+        "https://mcp.example.com",
+        "--header",
+        "X-Api-Key: secret",
+      ],
+      { cwd: project, env: baseEnv },
+    );
+    const mcpList = await execFilePortable(bin, ["mcp", "--json"], {
+      cwd: project,
+      env: baseEnv,
+    });
+    const mcpData = JSON.parse(mcpList.stdout);
+    const mcpServers = Array.isArray(mcpData) ? mcpData : mcpData.servers;
+    assert.ok(mcpServers.some((server) => server.name === "smoke-http"));
+    await execFilePortable(bin, ["mcp", "remove", "smoke-http"], {
+      cwd: project,
+      env: baseEnv,
+    });
+    await assert.rejects(
+      () =>
+        execFilePortable(
+          bin,
+          [
+            "mcp",
+            "add",
+            "dup-hdr",
+            "--url",
+            "https://mcp.example.com",
+            "--header",
+            "Authorization: a",
+            "--header",
+            "authorization: b",
+          ],
+          { cwd: project, env: baseEnv },
+        ),
+      /duplicate/iu,
+    );
+
+    const acpMessages = await new Promise((resolve, reject) => {
+      const child = spawn(bin, ["acp"], {
+        cwd: project,
+        env: baseEnv,
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: process.platform === "win32",
+      });
+      let buffer = "";
+      let stderr = "";
+      const received = [];
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error("installed codepunk acp handshake timed out"));
+      }, 20_000);
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk) => {
+        buffer += chunk;
+        let newline;
+        while ((newline = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (line.length === 0) {
+            continue;
+          }
+          const msg = JSON.parse(line);
+          received.push(msg);
+          if (msg.id === 1) {
+            child.stdin.write(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                id: 2,
+                method: "session/new",
+                params: { cwd: project, mcpServers: [] },
+              })}\n`,
+            );
+          } else if (msg.id === 2) {
+            child.stdin.end();
+          }
+        }
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (code !== 0) {
+          reject(new Error(`installed codepunk acp exited ${code}: ${stderr}`));
+        } else {
+          resolve(received);
+        }
+      });
+      child.stdin.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: 1,
+            clientInfo: { name: "packaging-e2e", version: "1.0.0" },
+          },
+        })}\n`,
+      );
+    });
+    assert.equal(
+      acpMessages.find((msg) => msg.id === 1)?.result?.protocolVersion,
+      1,
+    );
+    assert.ok(
+      typeof acpMessages.find((msg) => msg.id === 2)?.result?.sessionId ===
+        "string",
+    );
 
     await execFilePortable(
       "npm",
