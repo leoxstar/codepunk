@@ -1,4 +1,4 @@
-import { parse as smolParse, stringify as smolStringify } from "smol-toml";
+import { parse as smolParse } from "smol-toml";
 
 export type TomlPrimitive = string | number | boolean;
 export type TomlValue =
@@ -101,8 +101,4 @@ export function flattenToml(
 
 export function tomlString(value: string): string {
   return JSON.stringify(value);
-}
-
-export function stringifyToml(table: Record<string, unknown>): string {
-  return smolStringify(table);
 }

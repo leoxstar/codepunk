@@ -1,4 +1,4 @@
-import { Type, type Static } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
 import { NonEmptyStringSchema, TimestampSchema } from "./common.ts";
 
 export const SessionHeaderSchema = Type.Object(
@@ -19,12 +19,26 @@ export const SessionHeaderSchema = Type.Object(
 
 export type SessionHeader = Static<typeof SessionHeaderSchema>;
 
-export const EventBase = {
+const EventBase = {
   type: Type.Literal("codepunk/event"),
   version: Type.Literal(1),
   seq: Type.Integer({ minimum: 1 }),
   at: TimestampSchema,
 };
+
+export function sessionEventSchema<const K extends string, T extends TSchema>(
+  kind: K,
+  data: T,
+) {
+  return Type.Object(
+    {
+      ...EventBase,
+      kind: Type.Literal(kind),
+      data,
+    },
+    { additionalProperties: false },
+  );
+}
 
 export const SessionMetaSchema = Type.Object(
   {

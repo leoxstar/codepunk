@@ -6,7 +6,6 @@ import { UNPUBLISHED_VERSION } from "codepunk-protocol";
 declare const __CODEPUNK_VERSION__: string | undefined;
 declare const __SRT_VERSION__: string | undefined;
 declare const __PI_VERSION__: string | undefined;
-declare const __BUILD_COMMIT__: string | undefined;
 
 function readJsonVersion(filePath: string): string | null {
   try {
@@ -73,8 +72,3 @@ export const BUILD_PI_VERSION: string =
     : readDependencyVersionFallback(["@earendil-works", "pi-coding-agent"]);
 
 export const BUILD_PI_SESSION_VERSION = 3;
-
-export const BUILD_COMMIT: string =
-  typeof __BUILD_COMMIT__ === "string" && __BUILD_COMMIT__.length > 0
-    ? __BUILD_COMMIT__
-    : "dev";

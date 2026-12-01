@@ -568,15 +568,3 @@ export async function showPermissionsMenu(
     await pickPermissionGroup(state, context, group);
   }
 }
-
-/**
- * `/settings` delegates to the interactive settings menu in `settings.ts`.
- */
-export async function showSettingsMenu(
-  state: TuiState,
-  context: ExtensionContext,
-  argument: string,
-): Promise<void> {
-  const { showInteractiveSettingsMenu } = await import("./settings.ts");
-  await showInteractiveSettingsMenu(state, context, argument);
-}

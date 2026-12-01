@@ -2,9 +2,6 @@ import { spawnSync } from "node:child_process";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getNativeClipboard } from "@earendil-works/pi-tui";
 import type { CodepunkRuntime } from "codepunk-core";
-import { commandContext } from "../command-context.ts";
-import { defineCommand, type TuiCommand } from "../define-command.ts";
-import type { TuiState } from "../state.ts";
 
 const MAX_OSC52_BASE64_CHARS = 100_000;
 
@@ -230,14 +227,4 @@ export async function runCopyAction(
     `Copied ${targetLabel} (${extracted.length} chars, ${lines} line${lines === 1 ? "" : "s"}).`,
     "info",
   );
-}
-
-export function copyCommand(state: TuiState): TuiCommand {
-  return defineCommand({
-    name: "copy",
-    description: "Copy the latest assistant reply or code block to clipboard",
-    handler: commandContext(state, async (runtime, context, args) => {
-      await runCopyAction(runtime, context, args);
-    }),
-  });
 }
