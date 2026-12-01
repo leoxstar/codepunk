@@ -38,6 +38,7 @@ const REQUIRED_CONTROL_RULES = [
   "pkg.built",
   "source.import",
   "cli.size",
+  "core.size",
   "cli.import",
   "ci.contract",
   "release-smoke",

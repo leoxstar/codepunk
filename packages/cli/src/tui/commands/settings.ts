@@ -55,6 +55,25 @@ async function chooseThemeSetting(
   }
 }
 
+async function persistSetting(
+  context: ExtensionContext,
+  label: string,
+  write: () => Promise<unknown>,
+): Promise<boolean> {
+  try {
+    await write();
+    return true;
+  } catch (error) {
+    context.ui.notify(
+      `${label} changed for this session; config was not saved: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      "warning",
+    );
+    return false;
+  }
+}
+
 export async function showInteractiveSettingsMenu(
   state: TuiState,
   context: ExtensionContext,
@@ -112,8 +131,8 @@ export async function showInteractiveSettingsMenu(
         if (chosen !== undefined) {
           runtime.config.model.thinking = chosen;
           runtime.host.session.setThinkingLevel(chosen);
-          await writeUserThinkingSelection(runtime.paths, chosen).catch(
-            () => undefined,
+          await persistSetting(context, "Thinking level", () =>
+            writeUserThinkingSelection(runtime.paths, chosen),
           );
           refreshStatus(state, context);
         }
@@ -125,36 +144,47 @@ export async function showInteractiveSettingsMenu(
       runtime.host.services.settingsManager.setHideThinkingBlock(
         tui.hide_thinking,
       );
-      await writeUserTuiPreferences(runtime.paths, {
-        hideThinking: tui.hide_thinking,
-      }).catch(() => undefined);
-      context.ui.notify(
-        `Hide thinking saved as ${tui.hide_thinking ? "on" : "off"}.`,
-        "info",
-      );
+      if (
+        await persistSetting(context, "Hide thinking", () =>
+          writeUserTuiPreferences(runtime.paths, {
+            hideThinking: tui.hide_thinking,
+          }),
+        )
+      ) {
+        context.ui.notify(
+          `Hide thinking saved as ${tui.hide_thinking ? "on" : "off"}.`,
+          "info",
+        );
+      }
       continue;
     }
     if (selected.startsWith("Header")) {
       tui.header = !tui.header;
-      await writeUserTuiPreferences(runtime.paths, {
-        header: tui.header,
-      }).catch(() => undefined);
+      await persistSetting(context, "Header", () =>
+        writeUserTuiPreferences(runtime.paths, {
+          header: tui.header,
+        }),
+      );
       setupChrome(state, context);
       continue;
     }
     if (selected.startsWith("Status bar")) {
       tui.status = !tui.status;
-      await writeUserTuiPreferences(runtime.paths, {
-        status: tui.status,
-      }).catch(() => undefined);
+      await persistSetting(context, "Status bar", () =>
+        writeUserTuiPreferences(runtime.paths, {
+          status: tui.status,
+        }),
+      );
       refreshStatus(state, context);
       continue;
     }
     if (selected.startsWith("Widgets")) {
       tui.widgets = !tui.widgets;
-      await writeUserTuiPreferences(runtime.paths, {
-        widgets: tui.widgets,
-      }).catch(() => undefined);
+      await persistSetting(context, "Widgets", () =>
+        writeUserTuiPreferences(runtime.paths, {
+          widgets: tui.widgets,
+        }),
+      );
       refreshWorkWidget(state, context);
       refreshWelcomeWidget(state, context);
       setupChrome(state, context);
@@ -166,13 +196,18 @@ export async function showInteractiveSettingsMenu(
       runtime.host.services.settingsManager.setCompactionEnabled(
         runtime.config.context.compaction === "auto",
       );
-      await writeUserTuiPreferences(runtime.paths, {
-        compaction: runtime.config.context.compaction,
-      }).catch(() => undefined);
-      context.ui.notify(
-        `Compaction saved as ${runtime.config.context.compaction}.`,
-        "info",
-      );
+      if (
+        await persistSetting(context, "Compaction", () =>
+          writeUserTuiPreferences(runtime.paths, {
+            compaction: runtime.config.context.compaction,
+          }),
+        )
+      ) {
+        context.ui.notify(
+          `Compaction saved as ${runtime.config.context.compaction}.`,
+          "info",
+        );
+      }
       continue;
     }
     context.ui.notify(

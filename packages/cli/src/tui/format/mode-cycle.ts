@@ -75,9 +75,16 @@ export async function cycleWorkMode(
     const approvalMode =
       target === "standard" ? "ask" : target === "auto" ? "auto" : "allow";
     runtime.setApprovalMode(approvalMode);
-    await writeUserPermissionSelection(runtime.paths, {
-      approval: approvalMode,
-    }).catch(() => undefined);
+    let saveWarning: string | null = null;
+    try {
+      await writeUserPermissionSelection(runtime.paths, {
+        approval: approvalMode,
+      });
+    } catch (error) {
+      saveWarning = `mode changed for this session; config was not saved: ${
+        error instanceof Error ? error.message : String(error)
+      }`;
+    }
     refreshWorkWidget(state, context);
     refreshStatus(state, context);
     const label =
@@ -86,7 +93,10 @@ export async function cycleWorkMode(
         : target === "auto"
           ? "auto (safe workspace writes, ask on shell/network)"
           : "auto-approve (allow covered actions inside sandbox)";
-    context.ui.notify(`Mode: ${label}`, "info");
+    context.ui.notify(
+      saveWarning === null ? `Mode: ${label}` : `${label}\n${saveWarning}`,
+      saveWarning === null ? "info" : "warning",
+    );
     return target;
   } catch (error) {
     context.ui.notify(

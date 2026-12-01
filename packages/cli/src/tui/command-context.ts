@@ -36,6 +36,24 @@ function isLiveContext(context: ExtensionCommandContext): boolean {
   }
 }
 
+export async function runTrackedTuiCommand<T>(
+  state: TuiState,
+  operation: () => Promise<T>,
+): Promise<T> {
+  state.activeCommandCount = (state.activeCommandCount ?? 0) + 1;
+  try {
+    return await operation();
+  } finally {
+    state.activeCommandCount = Math.max(0, (state.activeCommandCount ?? 1) - 1);
+    if (state.activeCommandCount === 0 && state.idleCommandWaiters) {
+      const waiters = state.idleCommandWaiters.splice(0);
+      for (const resolve of waiters) {
+        resolve();
+      }
+    }
+  }
+}
+
 export function commandContext(
   state: TuiState,
   handler: (
@@ -63,24 +81,8 @@ export function commandContext(
       state.context = activeContext;
       state.channel.attach(activeContext);
     }
-    state.activeCommandCount = (state.activeCommandCount ?? 0) + 1;
-    try {
-      await handler(
-        runtime,
-        liveCommandContext(state, activeContext),
-        args.trim(),
-      );
-    } finally {
-      state.activeCommandCount = Math.max(
-        0,
-        (state.activeCommandCount ?? 1) - 1,
-      );
-      if (state.activeCommandCount === 0 && state.idleCommandWaiters) {
-        const waiters = state.idleCommandWaiters.splice(0);
-        for (const resolve of waiters) {
-          resolve();
-        }
-      }
-    }
+    await runTrackedTuiCommand(state, () =>
+      handler(runtime, liveCommandContext(state, activeContext), args.trim()),
+    );
   };
 }

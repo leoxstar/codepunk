@@ -1030,3 +1030,34 @@ test("stopPty reports a bounded cleanup timeout", async () => {
     );
   });
 });
+
+test("runTrackedTuiCommand blocks waitForIdleTuiCommands across overlapping commands and errors", async () => {
+  const { runTrackedTuiCommand, waitForIdleTuiCommands } = await importSource(
+    "packages/cli/src/tui/command-context.ts",
+  );
+  const state = { activeCommandCount: 0, idleCommandWaiters: [] };
+  let releaseFirst;
+  const firstDone = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const first = runTrackedTuiCommand(state, () => firstDone);
+  const failing = runTrackedTuiCommand(state, async () => {
+    throw new Error("boom");
+  });
+  await assert.rejects(() => failing, /boom/u);
+  assert.equal(state.activeCommandCount, 1);
+
+  let idleResolved = false;
+  const idle = waitForIdleTuiCommands(state).then(() => {
+    idleResolved = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(idleResolved, false);
+
+  releaseFirst();
+  await first;
+  await idle;
+  assert.equal(idleResolved, true);
+  assert.equal(state.activeCommandCount, 0);
+});

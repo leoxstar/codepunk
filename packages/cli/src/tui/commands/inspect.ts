@@ -74,9 +74,15 @@ async function triggerReload(
   state: TuiState,
   runtime: CodepunkRuntime,
 ): Promise<void> {
+  const previousPluginsEnabled = runtime.config.plugins.enabled;
   try {
     await runtime.reloadConfig();
-    await runtime.reloadPlugins();
+    try {
+      await runtime.reloadPlugins();
+    } catch (error) {
+      runtime.config.plugins.enabled = previousPluginsEnabled;
+      throw error;
+    }
     await runtime.reloadSkills();
     await runtime.reloadMcp();
     state.context?.ui.notify(

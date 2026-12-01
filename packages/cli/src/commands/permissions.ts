@@ -483,8 +483,9 @@ async function permissionsNetwork(options: CliOptions): Promise<number> {
     ).includes(entry),
   );
   if (overlap.length > 0) {
+    const otherList = list === "allow" ? "deny" : "allow";
     throw new Error(
-      `sandbox.network_deny also lists ${overlap.join(", ")}; remove it with \`codepunk permissions sandbox network clear ${list === "allow" ? "deny" : "allow"}\` first`,
+      `sandbox.network_${otherList} also lists ${overlap.join(", ")}; remove it with \`codepunk permissions sandbox network clear ${otherList}\` first`,
     );
   }
   await writeUserPermissionSelection(

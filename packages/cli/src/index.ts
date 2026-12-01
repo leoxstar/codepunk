@@ -42,7 +42,6 @@ import { commandSign } from "./commands/sign.ts";
 import { commandSkills } from "./commands/skills.ts";
 import { commandTrust } from "./commands/trust.ts";
 import { commandView } from "./commands/view.ts";
-import { runTui } from "./run/interactive.ts";
 import { runPrint } from "./run/print.ts";
 import { readPrompt } from "./run/project.ts";
 
@@ -114,6 +113,7 @@ async function main(argv: string[]): Promise<number> {
     }
     return runPrint(options, prompt);
   }
+  const { runTui } = await import("./run/interactive.ts");
   return runTui(options, prompt ?? undefined);
 }
 

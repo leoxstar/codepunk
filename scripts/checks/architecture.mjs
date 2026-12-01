@@ -191,98 +191,44 @@ function physicalLineCount(content) {
   return withoutTrailingNewline.split("\n").length;
 }
 
-function maskNonCode(content, ranges) {
-  const characters = content.split("");
-  for (const [start, end] of ranges) {
-    for (let index = start; index < end; index += 1) {
-      if (characters[index] !== "\n") {
-        characters[index] = " ";
-      }
-    }
-  }
-  return characters.join("");
+function isFunctionLikeNode(node) {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node) ||
+    ts.isConstructorDeclaration(node)
+  );
 }
-
-function matchingBrace(masked, openIndex) {
-  let depth = 0;
-  for (let index = openIndex; index < masked.length; index += 1) {
-    if (masked[index] === "{") {
-      depth += 1;
-    } else if (masked[index] === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        return index;
-      }
-    }
-  }
-  return -1;
-}
-
-function lineOf(content, index) {
-  let line = 1;
-  for (let cursor = 0; cursor < index; cursor += 1) {
-    if (content[cursor] === "\n") {
-      line += 1;
-    }
-  }
-  return line;
-}
-
-const FUNCTION_BLOCK_PATTERNS = [
-  /\bfunction\b[^{;]*?\{/gu,
-  /(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=;{]+)?=>\s*\{/gu,
-  /(?:^|\n)[ \t]*(?:(?:public|private|protected|static|async|readonly|override)\s+)*[A-Za-z_$][\w$]*\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^{;]+)?\{/gu,
-];
-
-const FUNCTION_BLOCK_KEYWORDS = new Set([
-  "if",
-  "for",
-  "while",
-  "switch",
-  "catch",
-  "with",
-  "return",
-  "typeof",
-  "new",
-  "await",
-  "import",
-]);
 
 function inspectFunctionSizes(relativePath, content, add) {
-  const masked = maskNonCode(content, nonCodeRanges(content));
-  const starts = new Set();
-  for (const pattern of FUNCTION_BLOCK_PATTERNS) {
-    for (const match of masked.matchAll(pattern)) {
-      if (typeof match.index !== "number") {
-        continue;
+  const sourceFile = ts.createSourceFile(
+    relativePath,
+    content,
+    ScriptTarget.Latest,
+    true,
+  );
+  const visit = (node) => {
+    if (isFunctionLikeNode(node) && node.body !== undefined) {
+      const startLine =
+        sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
+          .line + 1;
+      const endLine =
+        sourceFile.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
+      const lines = endLine - startLine + 1;
+      if (lines > CLI_FUNCTION_LIMIT) {
+        add(
+          "cli.size",
+          relativePath,
+          `function starting at line ${startLine} has ${lines} lines; limit is ${CLI_FUNCTION_LIMIT}`,
+        );
       }
-      const leadingWhitespace = match[0].search(/\S/u);
-      const start = match.index + Math.max(0, leadingWhitespace);
-      const firstToken = /[A-Za-z_$][\w$]*/u.exec(
-        masked.slice(start, start + 80),
-      )?.[0];
-      if (firstToken !== undefined && FUNCTION_BLOCK_KEYWORDS.has(firstToken)) {
-        continue;
-      }
-      const openIndex = match.index + match[0].lastIndexOf("{");
-      const closeIndex = matchingBrace(masked, openIndex);
-      if (closeIndex === -1) {
-        continue;
-      }
-      starts.add(`${start}:${closeIndex}`);
     }
-  }
-  for (const span of starts) {
-    const [start, end] = span.split(":").map(Number);
-    const lines = lineOf(content, end) - lineOf(content, start) + 1;
-    if (lines > CLI_FUNCTION_LIMIT) {
-      add(
-        "cli.size",
-        relativePath,
-        `function starting at line ${lineOf(content, start)} has ${lines} lines; limit is ${CLI_FUNCTION_LIMIT}`,
-      );
-    }
-  }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
 }
 
 export async function checkCliSize(root, files, add) {

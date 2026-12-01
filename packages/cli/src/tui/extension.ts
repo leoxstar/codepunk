@@ -133,9 +133,6 @@ export function createTuiExtension(
           registerShortcuts(pi, state);
         }
       }
-      if (commands.length !== COMMAND_FACTORIES.length) {
-        throw new Error("codepunk TUI command table was incomplete");
-      }
     },
   };
 }

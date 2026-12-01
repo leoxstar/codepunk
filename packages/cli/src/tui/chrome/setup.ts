@@ -9,6 +9,7 @@ import {
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import type { TuiState } from "../state.ts";
+import { runTrackedTuiCommand } from "../command-context.ts";
 import { openInteractiveHelp } from "./help-action.ts";
 import { selectedModel, noAuthenticatedModelsMessage } from "./model.ts";
 import { refreshStatus, renderHeader } from "./statusline.ts";
@@ -520,7 +521,7 @@ export function setupChrome(state: TuiState, context: ExtensionContext): void {
   context.ui.setEditorComponent(
     (tui, theme, keybindings) =>
       new EditorBridge(tui, theme, keybindings, (text) =>
-        handleEditorInput(state, text),
+        runTrackedTuiCommand(state, () => handleEditorInput(state, text)),
       ),
   );
 }

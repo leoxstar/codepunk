@@ -102,8 +102,9 @@ export async function handleSandboxNetwork(
       : runtime.config.sandbox.network_allow;
   const overlap = normalized.filter((entry) => other.includes(entry));
   if (overlap.length > 0) {
+    const otherList = list === "allow" ? "deny" : "allow";
     context.ui.notify(
-      `sandbox.network_deny also lists ${overlap.join(", ")}; clear the other list first`,
+      `sandbox.network_${otherList} also lists ${overlap.join(", ")}; clear the other list first`,
       "error",
     );
     return;

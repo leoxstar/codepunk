@@ -1341,6 +1341,40 @@ export const loadExtraModule = () => import(extraModuleSpecifier);
     },
   },
   {
+    name: "CLI arrow function with callback parameter over one hundred fifty lines",
+    rule: "cli.size",
+    path: "packages/cli/src/callback-arrow-fixture.ts",
+    async apply(root) {
+      return createFileFixture(
+        root,
+        "packages/cli/src/callback-arrow-fixture.ts",
+        [
+          "export const oversizedCallbackArrow = (cb: (x: number) => void): number => {",
+          "  cb(1);",
+          ...Array.from({ length: 147 }, () => "  void 0;"),
+          "  return 0;",
+          "};",
+          "",
+        ].join("\n"),
+      );
+    },
+  },
+  {
+    name: "core source file over fifteen hundred lines",
+    rule: "core.size",
+    path: "packages/core/src/size-fixture.ts",
+    async apply(root) {
+      return createFileFixture(
+        root,
+        "packages/core/src/size-fixture.ts",
+        `${Array.from(
+          { length: 1501 },
+          (_, index) => `export const coreFixtureLine${index} = ${index};`,
+        ).join("\n")}\n`,
+      );
+    },
+  },
+  {
     name: "CLI arrow function over one hundred fifty lines",
     rule: "cli.size",
     path: "packages/cli/src/arrow-fixture.ts",
