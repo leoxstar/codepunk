@@ -239,20 +239,19 @@ function signOffBindingIssue(
   signOffs: readonly SignOffEvent[],
   head: string | null,
 ): string | null {
-  const latest = signOffs.at(-1);
-  if (latest === undefined) {
-    return null;
-  }
-  const previous = signOffs.at(-2);
-  const expectedPrevious = previous?.data.sign_off_id ?? null;
-  if (latest.data.previous_sign_off_id !== expectedPrevious) {
-    return "sign-off previous_sign_off_id does not match the previous sign-off";
-  }
-  if (latest.data.evidence_head !== head) {
-    return "sign-off evidence head does not match the evidence chain";
-  }
-  if (latest.data.actor.length === 0) {
-    return "sign-off actor is missing";
+  for (let index = 0; index < signOffs.length; index += 1) {
+    const current = signOffs[index]!;
+    const expectedPrevious =
+      index === 0 ? null : signOffs[index - 1]!.data.sign_off_id;
+    if (current.data.previous_sign_off_id !== expectedPrevious) {
+      return "sign-off previous_sign_off_id does not match the previous sign-off";
+    }
+    if (current.data.evidence_head !== head) {
+      return "sign-off evidence head does not match the evidence chain";
+    }
+    if (current.data.actor.length === 0) {
+      return "sign-off actor is missing";
+    }
   }
   return null;
 }
@@ -366,6 +365,8 @@ export function deriveVerdict(input: VerdictInput): VerdictDerivation {
 
   if (bindingIssue !== null) {
     issues.push(bindingIssue);
+    verdict = "unverifiable";
+  } else if (mechanical.status === "unverifiable") {
     verdict = "unverifiable";
   } else if (latestSignOff === undefined) {
     if (mechanical.status === "eligible") {

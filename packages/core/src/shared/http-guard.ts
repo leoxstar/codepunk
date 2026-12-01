@@ -6,7 +6,10 @@ export const DEFAULT_HTTP_MAX_REDIRECTS = 3;
 export const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
 
 export function isPrivateHost(host: string): boolean {
-  const lower = host.toLowerCase().replace(/^\[|\]$/gu, "");
+  const lower = host
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, "")
+    .replace(/\.+$/u, "");
   if (
     lower === "localhost" ||
     lower.endsWith(".localhost") ||
@@ -29,6 +32,42 @@ export function isPrivateHost(host: string): boolean {
   return false;
 }
 
+/**
+ * Trim any trailing incomplete multi-byte UTF-8 sequence so decoding never
+ * emits a 3-byte U+FFFD replacement character that exceeds `maxBytes`.
+ */
+function decodeUtf8WithinBound(buffer: Buffer): {
+  text: string;
+  bytes: number;
+} {
+  let end = buffer.byteLength;
+  if (end > 0) {
+    // Walk back past at most 3 continuation bytes (10xxxxxx) to inspect the lead byte.
+    let lead = end - 1;
+    let continuations = 0;
+    while (lead > 0 && continuations < 3 && (buffer[lead]! & 0xc0) === 0x80) {
+      lead -= 1;
+      continuations += 1;
+    }
+    const byte = buffer[lead]!;
+    const expectedLen =
+      (byte & 0x80) === 0
+        ? 1
+        : (byte & 0xe0) === 0xc0
+          ? 2
+          : (byte & 0xf0) === 0xe0
+            ? 3
+            : (byte & 0xf8) === 0xf0
+              ? 4
+              : 1;
+    if (lead + expectedLen > end) {
+      end = lead;
+    }
+  }
+  const bounded = end === buffer.byteLength ? buffer : buffer.subarray(0, end);
+  return { text: bounded.toString("utf8"), bytes: bounded.byteLength };
+}
+
 export async function readBoundedResponse(
   response: Response,
   maxBytes: number,
@@ -36,12 +75,12 @@ export async function readBoundedResponse(
   const reader = response.body?.getReader();
   if (reader === undefined) {
     const text = await response.text();
-    const bytes = Buffer.byteLength(text);
-    return {
-      text: bytes > maxBytes ? text.slice(0, maxBytes) : text,
-      bytes,
-      truncated: bytes > maxBytes,
-    };
+    const raw = Buffer.from(text, "utf8");
+    if (raw.byteLength <= maxBytes) {
+      return { text, bytes: raw.byteLength, truncated: false };
+    }
+    const decoded = decodeUtf8WithinBound(raw.subarray(0, maxBytes));
+    return { text: decoded.text, bytes: decoded.bytes, truncated: true };
   }
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -67,10 +106,12 @@ export async function readBoundedResponse(
   if (truncated) {
     await reader.cancel().catch(() => undefined);
   }
-  const text = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString(
-    "utf8",
-  );
-  return { text, bytes: total, truncated };
+  const joined = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+  if (!truncated) {
+    return { text: joined.toString("utf8"), bytes: total, truncated: false };
+  }
+  const decoded = decodeUtf8WithinBound(joined);
+  return { text: decoded.text, bytes: decoded.bytes, truncated: true };
 }
 
 export function decodeHtmlEntities(input: string): string {

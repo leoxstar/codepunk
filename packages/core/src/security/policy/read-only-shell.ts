@@ -58,6 +58,39 @@ const GIT_FLAG_REJECTIONS = [
   "--paginate",
 ];
 
+function hasBundledShortFlag(
+  args: readonly string[],
+  letters: readonly string[],
+): boolean {
+  for (const word of args) {
+    if (word === "--") {
+      return false;
+    }
+    if (!/^-[^-]/u.test(word)) {
+      continue;
+    }
+    if ([...word.slice(1)].some((letter) => letters.includes(letter))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractShortOptionValue(
+  word: string,
+  letter: string,
+): { matched: boolean; attached: string | null } {
+  if (!/^-[^-]/u.test(word)) {
+    return { matched: false, attached: null };
+  }
+  const index = word.indexOf(letter, 1);
+  if (index < 0) {
+    return { matched: false, attached: null };
+  }
+  const attached = word.slice(index + 1);
+  return { matched: true, attached: attached.length > 0 ? attached : null };
+}
+
 function gitFlagIsRejected(word: string): boolean {
   return [...GIT_GLOBAL_REJECTIONS, ...GIT_FLAG_REJECTIONS].some(
     (flag) => word === flag || word.startsWith(`${flag}=`),
@@ -202,7 +235,8 @@ function isReadOnlyGitCommand(words: readonly string[]): boolean {
   }
   if (subcommand === "grep") {
     return (
-      args.every((word) => !word.startsWith("-O")) &&
+      !hasBundledShortFlag(args, ["O", "f"]) &&
+      !args.some((word) => word === "--file" || word.startsWith("--file=")) &&
       args.filter((word) => !word.startsWith("-")).length === 1 &&
       !args.includes("--")
     );
@@ -232,78 +266,86 @@ export function isReadOnlyShellCommand(scan: ShellScan): boolean {
       return false;
     }
   }
+  const args = scan.commandWords.slice(1);
   if (firstWord === "date") {
-    return isReadOnlyDateCommand(scan.commandWords.slice(1));
+    return isReadOnlyDateCommand(args);
   }
   if (firstWord === "hostname") {
-    return scan.commandWords
-      .slice(1)
-      .every((word) =>
-        ["-s", "-f", "-d", "-i", "-I", "-a", "-A"].includes(word),
-      );
+    return args.every((word) =>
+      ["-s", "-f", "-d", "-i", "-I", "-a", "-A"].includes(word),
+    );
   }
   if (firstWord === "tail") {
-    return !scan.commandWords.some(
-      (word) => word === "-f" || word === "-F" || word.startsWith("--follow"),
+    return (
+      !hasBundledShortFlag(args, ["f", "F"]) &&
+      !args.some((word) => word.startsWith("--follow"))
     );
   }
   if (firstWord === "tree") {
-    return !scan.commandWords.some(
-      (word) =>
-        word === "-o" ||
-        word.startsWith("--output") ||
-        word.startsWith("--fromfile"),
+    return (
+      !hasBundledShortFlag(args, ["o"]) &&
+      !args.some(
+        (word) => word.startsWith("--output") || word.startsWith("--fromfile"),
+      )
     );
   }
   if (firstWord === "file") {
-    return !scan.commandWords.some(
-      (word) =>
-        word === "-f" ||
-        word === "-C" ||
-        word === "-m" ||
-        word.startsWith("--files-from") ||
-        word.startsWith("--compile") ||
-        word.startsWith("--magic-file"),
+    return (
+      !hasBundledShortFlag(args, ["f", "C", "m"]) &&
+      !args.some(
+        (word) =>
+          word.startsWith("--files-from") ||
+          word.startsWith("--compile") ||
+          word.startsWith("--magic-file"),
+      )
     );
   }
   if (firstWord === "du") {
-    return !scan.commandWords.some(
-      (word) =>
-        word.startsWith("--files0-from") ||
-        word === "-X" ||
-        word.startsWith("--exclude-from"),
+    return (
+      !hasBundledShortFlag(args, ["X"]) &&
+      !args.some(
+        (word) =>
+          word.startsWith("--files0-from") || word.startsWith("--exclude-from"),
+      )
     );
   }
   if (firstWord === "sort") {
-    return !scan.commandWords.some(
-      (word) =>
-        word === "-o" ||
-        word.startsWith("-o") ||
-        word.startsWith("--output") ||
-        word.startsWith("--files0-from") ||
-        word.startsWith("--compress-program") ||
-        word === "-T" ||
-        word.startsWith("--temporary-directory"),
+    return (
+      !hasBundledShortFlag(args, ["o", "T"]) &&
+      !args.some(
+        (word) =>
+          word.startsWith("--output") ||
+          word.startsWith("--files0-from") ||
+          word.startsWith("--compress-program") ||
+          word.startsWith("--temporary-directory"),
+      )
     );
   }
   if (firstWord === "uniq") {
     // `uniq input output` writes to the second positional operand; allow at most
     // one non-flag operand (input file or stdin).
-    const positionals = scan.commandWords
-      .slice(1)
-      .filter((word) => !word.startsWith("-"));
+    const positionals = args.filter((word) => !word.startsWith("-"));
     return positionals.length <= 1;
   }
   if (firstWord === "fd") {
-    return !scan.commandWords.some(
-      (word) =>
-        word === "-x" ||
-        word === "-X" ||
-        word === "--exec" ||
-        word.startsWith("--exec=") ||
-        word === "--exec-batch" ||
-        word.startsWith("--exec-batch="),
+    return (
+      !hasBundledShortFlag(args, ["x", "X"]) &&
+      !args.some(
+        (word) =>
+          word === "--exec" ||
+          word.startsWith("--exec=") ||
+          word === "--exec-batch" ||
+          word.startsWith("--exec-batch="),
+      )
     );
+  }
+  if (firstWord === "find") {
+    return !args.some((word) =>
+      /^-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/u.test(word),
+    );
+  }
+  if (firstWord === "rg") {
+    return !args.some((word) => /^--pre(?:=|$)/u.test(word));
   }
   if (firstWord === "git") {
     return isReadOnlyGitCommand(scan.commandWords);
@@ -413,6 +455,97 @@ function isReadOnlyDateCommand(arguments_: readonly string[]): boolean {
   return true;
 }
 
+function addPatternSearchReadTargets(
+  args: readonly string[],
+  read: (word: string) => void,
+  options: { rgStyle: boolean },
+): void {
+  let patternSeen = options.rgStyle && args.includes("--files");
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index]!;
+    if (word === "--") {
+      continue;
+    }
+    if (
+      word === "-f" ||
+      word === "--file" ||
+      (options.rgStyle && word === "--ignore-file")
+    ) {
+      if (word !== "--ignore-file") {
+        patternSeen = true;
+      }
+      const value = args[index + 1];
+      if (value !== undefined) {
+        read(value);
+        index += 1;
+      }
+      continue;
+    }
+    if (word.startsWith("--file=")) {
+      patternSeen = true;
+      read(word.slice("--file=".length));
+      continue;
+    }
+    if (options.rgStyle && word.startsWith("--ignore-file=")) {
+      read(word.slice("--ignore-file=".length));
+      continue;
+    }
+    const bundledFile = extractShortOptionValue(word, "f");
+    if (bundledFile.matched) {
+      patternSeen = true;
+      if (bundledFile.attached !== null) {
+        read(bundledFile.attached);
+      } else {
+        const value = args[index + 1];
+        if (value !== undefined) {
+          read(value);
+          index += 1;
+        }
+      }
+      continue;
+    }
+    if (word === "-e" || word === "--regexp") {
+      patternSeen = true;
+      index += 1;
+      continue;
+    }
+    if (
+      (word.startsWith("-e") && word.length > 2) ||
+      word.startsWith("--regexp=")
+    ) {
+      patternSeen = true;
+      continue;
+    }
+    if (
+      options.rgStyle &&
+      (word === "-g" ||
+        word === "--glob" ||
+        word === "-t" ||
+        word === "--type" ||
+        word === "--type-not")
+    ) {
+      index += 1;
+      continue;
+    }
+    if (
+      options.rgStyle &&
+      (word.startsWith("--glob=") ||
+        word.startsWith("--type=") ||
+        word.startsWith("--type-not="))
+    ) {
+      continue;
+    }
+    if (word.startsWith("-")) {
+      continue;
+    }
+    if (!patternSeen) {
+      patternSeen = true;
+      continue;
+    }
+    read(word);
+  }
+}
+
 export function addReadTargets(scan: ShellScan): void {
   const firstWord = scan.firstWord;
   if (firstWord === null || !isReadOnlyShellCommand(scan)) {
@@ -440,117 +573,8 @@ export function addReadTargets(scan: ShellScan): void {
     }
     return;
   }
-  if (firstWord === "rg") {
-    let patternSeen = args.includes("--files");
-    for (let index = 0; index < args.length; index += 1) {
-      const word = args[index]!;
-      if (word === "--") {
-        continue;
-      }
-      if (word === "-f" || word === "--file" || word === "--ignore-file") {
-        const value = args[index + 1];
-        if (value !== undefined) {
-          read(value);
-          index += 1;
-        }
-        continue;
-      }
-      if (word.startsWith("--file=")) {
-        read(word.slice("--file=".length));
-        continue;
-      }
-      if (word.startsWith("--ignore-file=")) {
-        read(word.slice("--ignore-file=".length));
-        continue;
-      }
-      if (/^-f.+/u.test(word)) {
-        read(word.slice(2));
-        continue;
-      }
-      if (word === "-e" || word === "--regexp") {
-        patternSeen = true;
-        index += 1;
-        continue;
-      }
-      if (
-        (word.startsWith("-e") && word.length > 2) ||
-        word.startsWith("--regexp=")
-      ) {
-        patternSeen = true;
-        continue;
-      }
-      if (
-        word === "-g" ||
-        word === "--glob" ||
-        word === "-t" ||
-        word === "--type" ||
-        word === "--type-not"
-      ) {
-        index += 1;
-        continue;
-      }
-      if (
-        word.startsWith("--glob=") ||
-        word.startsWith("--type=") ||
-        word.startsWith("--type-not=")
-      ) {
-        continue;
-      }
-      if (word.startsWith("-")) {
-        continue;
-      }
-      if (!patternSeen) {
-        patternSeen = true;
-        continue;
-      }
-      read(word);
-    }
-    return;
-  }
-  if (firstWord === "grep") {
-    let patternSeen = false;
-    for (let index = 0; index < args.length; index += 1) {
-      const word = args[index]!;
-      if (word === "--") {
-        continue;
-      }
-      if (word === "-f" || word === "--file") {
-        const value = args[index + 1];
-        if (value !== undefined) {
-          read(value);
-          index += 1;
-        }
-        continue;
-      }
-      if (word.startsWith("--file=")) {
-        read(word.slice("--file=".length));
-        continue;
-      }
-      if (/^-f.+/u.test(word)) {
-        read(word.slice(2));
-        continue;
-      }
-      if (word === "-e" || word === "--regexp") {
-        patternSeen = true;
-        index += 1;
-        continue;
-      }
-      if (
-        (word.startsWith("-e") && word.length > 2) ||
-        word.startsWith("--regexp=")
-      ) {
-        patternSeen = true;
-        continue;
-      }
-      if (word.startsWith("-")) {
-        continue;
-      }
-      if (!patternSeen) {
-        patternSeen = true;
-        continue;
-      }
-      read(word);
-    }
+  if (firstWord === "rg" || firstWord === "grep") {
+    addPatternSearchReadTargets(args, read, { rgStyle: firstWord === "rg" });
     return;
   }
   if (firstWord === "cut") {
@@ -664,12 +688,64 @@ export function addMutationTargets(scan: ShellScan): void {
     firstWord === "install" ||
     firstWord === "mv"
   ) {
-    const destination = words.at(-1);
-    if (destination !== undefined && destination.length > 0) {
-      scan.writeTargets.push(destination);
+    const rawArgs = scan.commandWords.slice(1);
+    let targetDirectory: string | null = null;
+    const positionals: string[] = [];
+    let endOfOptions = false;
+    for (let index = 0; index < rawArgs.length; index += 1) {
+      const word = rawArgs[index]!;
+      if (!endOfOptions && word === "--") {
+        endOfOptions = true;
+        continue;
+      }
+      if (!endOfOptions && word.startsWith("--target-directory=")) {
+        const value = word.slice("--target-directory=".length);
+        if (value.length > 0) {
+          targetDirectory = value;
+          scan.writeTargets.push(value);
+        }
+        continue;
+      }
+      if (!endOfOptions && word === "--target-directory") {
+        const value = rawArgs[index + 1];
+        if (value !== undefined && value.length > 0) {
+          targetDirectory = value;
+          scan.writeTargets.push(value);
+          index += 1;
+        }
+        continue;
+      }
+      if (!endOfOptions) {
+        const shortTarget = extractShortOptionValue(word, "t");
+        if (shortTarget.matched) {
+          const value = shortTarget.attached ?? rawArgs[index + 1];
+          if (value !== undefined && value.length > 0) {
+            targetDirectory = value;
+            scan.writeTargets.push(value);
+            if (shortTarget.attached === null) {
+              index += 1;
+            }
+          }
+          continue;
+        }
+        if (word.startsWith("-")) {
+          continue;
+        }
+      }
+      if (word.length > 0) {
+        positionals.push(word);
+      }
+    }
+    if (targetDirectory === null) {
+      const destination = positionals.at(-1);
+      if (destination !== undefined && destination.length > 0) {
+        scan.writeTargets.push(destination);
+      }
     }
     if (firstWord === "mv") {
-      for (const word of words.slice(0, -1)) {
+      const sources =
+        targetDirectory === null ? positionals.slice(0, -1) : positionals;
+      for (const word of sources) {
         if (word.length > 0) {
           scan.writeTargets.push(word);
         }
