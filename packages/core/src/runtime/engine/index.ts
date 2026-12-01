@@ -531,6 +531,15 @@ async function createRuntimeInner(
     appendHookEvidence,
     runEnded,
   });
+  for (const diagnostic of host.services.diagnostics) {
+    if (
+      (diagnostic.type === "warning" || diagnostic.type === "error") &&
+      diagnostic.message.length > 0 &&
+      !loadedConfig.warnings.includes(diagnostic.message)
+    ) {
+      loadedConfig.warnings.push(diagnostic.message);
+    }
+  }
   resourceCleanups.push(async () => {
     await host.dispose();
   });

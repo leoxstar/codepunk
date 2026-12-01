@@ -55,8 +55,8 @@ export async function commandAcp(): Promise<number> {
   );
   const backend = new RuntimeControlBackend({
     cwd: process.cwd(),
-    createRuntime: (input) =>
-      createRuntime({
+    createRuntime: async (input) => {
+      const runtime = await createRuntime({
         cwd: input?.cwd ?? process.cwd(),
         environment: process.env,
         headless: false,
@@ -68,7 +68,12 @@ export async function commandAcp(): Promise<number> {
         bindMode: "print",
         allowMissingModel: true,
         allowUnsandboxedShell: false,
-      }),
+      });
+      for (const warning of runtime.loadedConfig.warnings) {
+        process.stderr.write(`codepunk: warning: ${warning}\n`);
+      }
+      return runtime;
+    },
   });
   server = new AcpServer({
     backend,

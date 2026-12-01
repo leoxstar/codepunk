@@ -1970,3 +1970,63 @@ test("openModelRuntime fails closed when config.toml is malformed or has an inva
     );
   });
 });
+
+test("createRuntime forwards Pi 1.7.0 models.json diagnostics to warnings and host.setModel errors", async () => {
+  await withTempDirectory("codepunk-models-json-diag-", async (root) => {
+    const { paths } = await makeProject(root);
+    await fs.writeFile(
+      path.join(paths.home, "models.json"),
+      JSON.stringify({
+        providers: {
+          broken: {
+            baseUrl: "http://127.0.0.1:1/v1",
+            api: "openai-responses",
+            apiKey: "test-key",
+            models: [
+              {
+                id: "alpha",
+                contextWindow: "32000",
+              },
+            ],
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const runtime = await core.createRuntime({
+      cwd: paths.cwd,
+      environment: { ...process.env, CODEPUNK_HOME: paths.home },
+      headless: true,
+      newSession: true,
+      model: TEST_MODEL,
+      sandbox: null,
+      sandboxMode: "uncovered",
+    });
+    try {
+      assert.ok(
+        runtime.host.services.diagnostics.some(
+          (diag) =>
+            diag.type === "warning" &&
+            /models\.json error:/u.test(diag.message),
+        ),
+        `expected Pi service diagnostic for broken models.json, got: ${JSON.stringify(runtime.host.services.diagnostics)}`,
+      );
+      assert.ok(
+        runtime.loadedConfig.warnings.some((warning) =>
+          /models\.json error:/u.test(warning),
+        ),
+        `expected models.json warning in runtime.loadedConfig.warnings, got: ${JSON.stringify(runtime.loadedConfig.warnings)}`,
+      );
+      await assert.rejects(
+        () => runtime.host.setModel("broken/alpha"),
+        (error) =>
+          error instanceof Error &&
+          /model is not available: broken\/alpha \(/u.test(error.message) &&
+          /contextWindow/iu.test(error.message),
+      );
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});

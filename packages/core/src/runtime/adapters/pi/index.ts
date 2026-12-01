@@ -183,7 +183,12 @@ function createPiHostHandle(input: {
       const modelId = modelRef.slice(separator + 1);
       const model = session.modelRuntime.getModel(providerId, modelId);
       if (model === undefined) {
-        throw new Error(`model is not available: ${modelRef}`);
+        const runtimeError = session.modelRuntime.getError();
+        throw new Error(
+          runtimeError === undefined
+            ? `model is not available: ${modelRef}`
+            : `model is not available: ${modelRef} (${runtimeError})`,
+        );
       }
       await session.setModel(model);
     },
