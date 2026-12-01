@@ -6,7 +6,7 @@ import type {
   CredentialInfo,
   CredentialStore,
 } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { parseToml } from "../../shared/toml.ts";
 import type { CredentialStoreMode } from "../../foundation/config/types.ts";
 import {
@@ -446,6 +446,7 @@ export async function openModelRuntime(
     keychainDriver?: KeychainDriver;
   },
 ): Promise<ModelRuntime> {
+  const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
   const authPath = path.join(paths.home, "auth.json");
   const mode =
     options?.credentialStore ?? (await readUserCredentialStoreMode(paths.home));

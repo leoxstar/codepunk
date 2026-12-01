@@ -220,23 +220,27 @@ export {
   RECOMMENDED_SETUP_PROVIDERS,
   detectAvailableDefaultModel,
   formatModelCatalog,
-  importProviderModels,
-  inspectCredentialStorage,
-  isThinkingLevel,
   listModelCatalog,
-  migrateCredentialsToKeychain,
-  modelMatchesEnabledScope,
-  openModelRuntime,
   probeConfiguredModel,
-  removeModelsProvider,
-  resolveModelSelection,
   resolveConfiguredModel,
   setConfiguredModel,
-  setProviderAuthCredential,
   testConfiguredModel,
   type ConfiguredModel,
 } from "./state/model/index.ts";
-export { isFallbackModel } from "./state/model/fallback.ts";
+export {
+  inspectCredentialStorage,
+  migrateCredentialsToKeychain,
+  openModelRuntime,
+  setProviderAuthCredential,
+} from "./state/model/auth-store.ts";
+export {
+  importProviderModels,
+  modelMatchesEnabledScope,
+  removeModelsProvider,
+} from "./state/model/import.ts";
+export { isThinkingLevel } from "./state/model/index.ts";
+export { resolveModelSelection } from "./state/model/selection.ts";
+export { isFallbackModel } from "./state/model/fallback-id.ts";
 export {
   MODEL_ROLE_NAMES,
   ModelRoleError,
@@ -260,13 +264,13 @@ export {
 } from "./runtime/plugin/index.ts";
 export {
   createRuntime,
-  signStandalone,
   type ConfigReloadResult,
   type CodepunkRuntime,
   type McpReloadResult,
   type SkillReloadResult,
   type PluginReloadResult,
 } from "./runtime/engine/index.ts";
+export { signStandalone } from "./runtime/ops/sign.ts";
 export {
   installSkill,
   loadSkills,
@@ -303,7 +307,6 @@ export {
   assertSubagentWithinParentPolicy,
   runReadOnlySubagent,
   runSubagentHost,
-  verifyGuardedHostLaunch,
   type SubagentHostOptions,
   type SubagentHostResult,
   type SubagentStreamEvent,
@@ -311,6 +314,7 @@ export {
   type SubagentPermissionMode,
   type SubagentToolMask,
 } from "./runtime/workers/index.ts";
+export { verifyGuardedHostLaunch } from "./runtime/workers/launch-guard.ts";
 export {
   BackgroundTaskError,
   BackgroundTaskManager,
@@ -333,9 +337,8 @@ export {
 export {
   AcpApprovalChannel,
   AcpServer,
-  DaemonClient,
-  DaemonClientError,
   DaemonServer,
   RuntimeControlBackend,
-  daemonSocketPath,
 } from "./runtime/daemon/index.ts";
+export { DaemonClient, DaemonClientError } from "./runtime/daemon/client.ts";
+export { daemonSocketPath } from "./runtime/daemon/paths.ts";

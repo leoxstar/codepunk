@@ -2,13 +2,9 @@ import {
   formatModelCatalog,
   importProviderModels,
   inspectCredentialStorage,
-  isThinkingLevel,
   listModelCatalog,
   migrateCredentialsToKeychain,
-  openModelRuntime,
   removeModelsProvider,
-  resolveModelSelection,
-  setConfiguredModel,
   testConfiguredModel,
   writeUserCredentialStoreSelection,
 } from "codepunk-core";
@@ -24,6 +20,7 @@ export async function commandModels(options: CliOptions): Promise<number> {
     return modelsList(options, project);
   }
   if (subcommand === "set") {
+    const { modelsSet } = await import("./models-set.ts");
     return modelsSet(options, project);
   }
   if (subcommand === "test") {
@@ -117,41 +114,6 @@ async function modelsList(
     process.stdout.write(`${formatModelCatalog(catalog)}\n`);
   }
   return catalog.error === null ? 0 : 1;
-}
-
-async function modelsSet(
-  options: CliOptions,
-  { paths, config }: ProjectContext,
-): Promise<number> {
-  const reference = options.positionals[2] ?? options.model;
-  if (reference === undefined) {
-    throw new Error("models set requires <provider/id>");
-  }
-  const runtime = await openModelRuntime(paths);
-  const resolution = resolveModelSelection(runtime, reference);
-  if (resolution.status !== "resolved" || !resolution.exact) {
-    throw new Error(
-      resolution.status === "resolved"
-        ? `models set requires an exact <provider/id>; run codepunk models list`
-        : resolution.error,
-    );
-  }
-  const provider = resolution.model.provider;
-  const id = resolution.model.id;
-  let thinking;
-  if (options.thinking !== undefined) {
-    if (!isThinkingLevel(options.thinking)) {
-      throw new Error(
-        "--thinking must be off, minimal, low, medium, high, xhigh, or max",
-      );
-    }
-    thinking = options.thinking;
-  }
-  await setConfiguredModel(paths, config, provider, id, thinking);
-  process.stdout.write(
-    `model set to ${provider}/${id}\nconfig: ${paths.home}/config.toml\n`,
-  );
-  return 0;
 }
 
 async function modelsTest(

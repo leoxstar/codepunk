@@ -10,9 +10,13 @@ import {
   getSupportedThinkingLevels,
   isContextOverflow,
 } from "@earendil-works/pi-ai";
+import {
+  FALLBACK_MODEL_ID,
+  FALLBACK_PROVIDER,
+  isFallbackModel,
+} from "./fallback-id.ts";
 
-export const FALLBACK_PROVIDER = "codepunk";
-export const FALLBACK_MODEL_ID = "auto";
+export { FALLBACK_MODEL_ID, FALLBACK_PROVIDER, isFallbackModel };
 
 /**
  * Router state persisted on the Pi session branch.
@@ -499,11 +503,4 @@ export function fallbackModelDefinition(
     input: supportsImages ? ["text", "image"] : ["text"],
     route: createFallbackRoute(chain, usable, onAttempt, onRoute),
   };
-}
-
-export function isFallbackModel(model: {
-  provider: string;
-  id: string;
-}): boolean {
-  return model.provider === FALLBACK_PROVIDER && model.id === FALLBACK_MODEL_ID;
 }

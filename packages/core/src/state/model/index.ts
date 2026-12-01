@@ -1,15 +1,54 @@
-import {
-  type ModelRuntime,
-  resolveCliModel,
-  resolveModelScopeWithDiagnostics,
-} from "@earendil-works/pi-coding-agent";
-import { THINKING_LEVELS } from "codepunk-protocol";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import type * as PiCodingAgent from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { isThinkingLevel, THINKING_LEVELS } from "codepunk-protocol";
 import {
   writeUserModelSelection,
   type CodepunkConfig,
   type ThinkingLevel,
 } from "../../foundation/config/index.ts";
 import type { ProjectPaths } from "../../platform/paths.ts";
+import type { ConfiguredModel } from "./selection.ts";
+
+let piModelModulePromise: Promise<typeof PiCodingAgent> | null = null;
+
+function loadPiModelModule(): Promise<typeof PiCodingAgent> {
+  piModelModulePromise ??= import("@earendil-works/pi-coding-agent");
+  return piModelModulePromise;
+}
+
+const PROVIDER_CREDENTIAL_ENV_RE =
+  /(?:_API_KEY$|_TOKEN$|_CREDENTIALS$|^AWS_|^GOOGLE_|^AZURE_|^VERTEX_|^CLOUDFLARE_|^OLLAMA_|^BEDROCK_|^ANTHROPIC_|^OPENAI_|^GEMINI_|^COPILOT_|^GITHUB_|^HF_|^HUGGINGFACE_|^DEEPSEEK_|^OPENROUTER_|^GROQ_|^MISTRAL_|^XAI_|^COHERE_|^CEREBRAS_|^MOONSHOT_|^KIMI_|^MINIMAX_|^ZAI_|^DASHSCOPE_|^BAILIAN_)/u;
+
+async function fileExists(candidate: string): Promise<boolean> {
+  try {
+    await fs.access(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function hasPotentialModelCredentials(
+  paths: ProjectPaths,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  for (const [key, value] of Object.entries(env)) {
+    if (
+      value !== undefined &&
+      value.trim().length > 0 &&
+      PROVIDER_CREDENTIAL_ENV_RE.test(key)
+    ) {
+      return true;
+    }
+  }
+  const [hasAuth, hasModels] = await Promise.all([
+    fileExists(path.join(paths.home, "auth.json")),
+    fileExists(modelsPath(paths)),
+  ]);
+  return hasAuth || hasModels;
+}
 import {
   LockedAuthStore,
   ModelError,
@@ -30,11 +69,7 @@ import {
   validateKeychainAccount,
   type KeychainDriver,
 } from "./keychain.ts";
-import {
-  fallbackConfigurationErrors,
-  isFallbackModel,
-  resolveFallbackChain,
-} from "./fallback.ts";
+import { isFallbackModel } from "./fallback-id.ts";
 import {
   fetchProviderModels,
   importProviderModels,
@@ -61,7 +96,8 @@ import {
   type SessionUsageStats,
 } from "./usage.ts";
 
-export type ConfiguredModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
+export { isThinkingLevel };
+export type { ConfiguredModel, ModelSelectionResolution } from "./selection.ts";
 
 export {
   InMemoryKeychainDriver,
@@ -137,27 +173,6 @@ export interface ModelTestResult {
   total_tokens: number;
 }
 
-export type ModelSelectionResolution =
-  | {
-      status: "resolved";
-      model: ConfiguredModel;
-      thinkingLevel?: ThinkingLevel;
-      warning?: string;
-      exact: boolean;
-    }
-  | {
-      status: "ambiguous";
-      error: string;
-    }
-  | {
-      status: "not_found";
-      error: string;
-    };
-
-export function isThinkingLevel(value: string): value is ThinkingLevel {
-  return (THINKING_LEVELS as readonly string[]).includes(value);
-}
-
 export const RECOMMENDED_SETUP_PROVIDERS = [
   "anthropic",
   "openai",
@@ -221,139 +236,6 @@ export function modelSetupHint(): string {
     "  login:  run codepunk and use /login for a built-in provider",
     "  or:     codepunk --model <provider/model>",
   ].join("\n");
-}
-
-function thinkingSuffix(
-  reference: string,
-): { base: string; thinkingLevel: ThinkingLevel } | null {
-  const separator = reference.lastIndexOf(":");
-  if (separator <= 0) {
-    return null;
-  }
-  const suffix = reference.slice(separator + 1);
-  if (!isThinkingLevel(suffix)) {
-    return null;
-  }
-  return {
-    base: reference.slice(0, separator),
-    thinkingLevel: suffix,
-  };
-}
-
-/**
- * Resolve an exact model reference with Pi's resolver.
- *
- * Pi also owns fuzzy matching and synthesized custom model IDs. This wrapper
- * accepts only a real catalog entry named by provider/model or a unique bare
- * model ID, so a typo cannot silently become a new model.
- */
-export function resolveModelSelection(
-  runtime: ModelRuntime,
-  reference: string,
-): ModelSelectionResolution {
-  const requested = reference.trim();
-  if (requested.length === 0) {
-    return {
-      status: "not_found",
-      error: "model reference is empty",
-    };
-  }
-  const parsedSuffix = thinkingSuffix(requested);
-  const base = parsedSuffix?.base ?? requested;
-  const allModels = runtime.getModels();
-  const virtual = allModels.find(
-    (candidate) =>
-      isFallbackModel(candidate) &&
-      (`${candidate.provider}/${candidate.id}` === base ||
-        (!base.includes("/") && candidate.id === base)),
-  );
-  if (virtual !== undefined) {
-    return {
-      status: "not_found",
-      error:
-        "codepunk/auto is a runtime fallback route, not a selectable default; choose a provider/model",
-    };
-  }
-  const fullMatches = allModels.filter(
-    (candidate) => `${candidate.provider}/${candidate.id}` === base,
-  );
-  const exactMatches =
-    fullMatches.length > 0
-      ? fullMatches
-      : base.includes("/")
-        ? []
-        : allModels.filter((candidate) => candidate.id === base);
-  if (exactMatches.length > 1) {
-    return {
-      status: "ambiguous",
-      error: `model "${base}" is ambiguous across providers: ${exactMatches
-        .map((candidate) => `${candidate.provider}/${candidate.id}`)
-        .sort()
-        .join(", ")}. Use provider/model.`,
-    };
-  }
-  const resolved = resolveCliModel({
-    cliModel: requested,
-    modelRuntime: runtime,
-  });
-  if (resolved.error !== undefined) {
-    const exact = exactMatches[0];
-    if (exact !== undefined) {
-      return {
-        status: "resolved",
-        model: exact,
-        exact: true,
-        ...(parsedSuffix === null
-          ? {}
-          : { thinkingLevel: parsedSuffix.thinkingLevel }),
-      };
-    }
-    return {
-      status: "not_found",
-      error: `model ${requested} is not an exact catalog entry; run /model to search`,
-    };
-  }
-  const model = resolved.model;
-  if (model === undefined) {
-    return {
-      status: "not_found",
-      error: `model ${requested} is not available; run codepunk models list`,
-    };
-  }
-  const key = `${model.provider}/${model.id}`;
-  const exactFull = key === base;
-  const exactBare = !base.includes("/") && model.id === base;
-  if (!exactFull && !exactBare) {
-    const exact = exactMatches[0];
-    if (exact !== undefined) {
-      return {
-        status: "resolved",
-        model: exact,
-        exact: true,
-        ...(parsedSuffix === null
-          ? {}
-          : { thinkingLevel: parsedSuffix.thinkingLevel }),
-      };
-    }
-    return {
-      status: "not_found",
-      error: `model ${requested} is not an exact catalog entry; run /model to search`,
-    };
-  }
-  const thinkingLevel =
-    parsedSuffix?.thinkingLevel ??
-    (resolved.thinkingLevel as ThinkingLevel | undefined);
-  const exact = exactMatches.some(
-    (candidate) =>
-      candidate.provider === model.provider && candidate.id === model.id,
-  );
-  return {
-    status: "resolved",
-    model,
-    exact,
-    ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-    ...(resolved.warning === undefined ? {} : { warning: resolved.warning }),
-  };
 }
 
 export function modelReferenceParts(model: ConfiguredModel): {
@@ -514,6 +396,7 @@ export async function setConfiguredModel(
     );
   }
   if (config.model.enabled.length > 0) {
+    const { resolveModelScopeWithDiagnostics } = await loadPiModelModule();
     const scoped = await resolveModelScopeWithDiagnostics(
       config.model.enabled,
       runtime,
@@ -566,6 +449,7 @@ export async function resolveConfiguredModel(
     );
   }
   if (config.model.enabled.length > 0) {
+    const { resolveModelScopeWithDiagnostics } = await loadPiModelModule();
     const scoped = await resolveModelScopeWithDiagnostics(
       config.model.enabled,
       resolvedRuntime,
@@ -591,8 +475,12 @@ export async function resolveConfiguredModel(
 export async function probeConfiguredModel(
   paths: ProjectPaths,
   config: CodepunkConfig,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
   if (config.model.provider === null || config.model.id === null) {
+    if (!(await hasPotentialModelCredentials(paths, env))) {
+      return modelSetupHint();
+    }
     const detected = await detectAvailableDefaultModel(paths, config).catch(
       () => null,
     );
@@ -624,6 +512,7 @@ export async function probeConfiguredModel(
     );
   }
   if (config.model.enabled.length > 0) {
+    const { resolveModelScopeWithDiagnostics } = await loadPiModelModule();
     const scoped = await resolveModelScopeWithDiagnostics(
       config.model.enabled,
       runtime,
@@ -650,6 +539,8 @@ export async function probeConfiguredModel(
     }`;
   }
   if (config.model.fallback.length > 0) {
+    const { fallbackConfigurationErrors, resolveFallbackChain } =
+      await import("./fallback.ts");
     const chain = resolveFallbackChain(runtime, [
       `${provider}/${id}`,
       ...config.model.fallback,
@@ -657,7 +548,9 @@ export async function probeConfiguredModel(
     const scoped =
       config.model.enabled.length === 0
         ? null
-        : await resolveModelScopeWithDiagnostics(config.model.enabled, runtime);
+        : await (
+            await loadPiModelModule()
+          ).resolveModelScopeWithDiagnostics(config.model.enabled, runtime);
     const errors = await fallbackConfigurationErrors(model, chain, {
       allowCrossProvider: config.model.fallback_allow_cross_provider,
       authenticated: async (fallbackProvider) =>
@@ -689,6 +582,7 @@ export async function resolveFallbackContextWindow(
     return primary.contextWindow;
   }
   const resolvedRuntime = runtime ?? (await openModelRuntime(paths));
+  const { resolveFallbackChain } = await import("./fallback.ts");
   const chain = resolveFallbackChain(resolvedRuntime, [
     `${primary.provider}/${primary.id}`,
     ...config.model.fallback,
@@ -715,6 +609,7 @@ export async function testConfiguredModel(
     provider = config.model.provider;
     id = config.model.id;
   } else {
+    const { resolveModelSelection } = await import("./selection.ts");
     const resolution = resolveModelSelection(runtime, reference);
     if (resolution.status !== "resolved" || !resolution.exact) {
       throw new ModelError(
@@ -737,6 +632,7 @@ export async function testConfiguredModel(
     );
   }
   if (config.model.enabled.length > 0) {
+    const { resolveModelScopeWithDiagnostics } = await loadPiModelModule();
     const scoped = await resolveModelScopeWithDiagnostics(
       config.model.enabled,
       runtime,

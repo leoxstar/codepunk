@@ -12,7 +12,7 @@ import {
   assertProjectConfigSafe,
   type ProjectPaths,
 } from "../../platform/paths.ts";
-import { resolveSearchBinary } from "../../capabilities/search/index.ts";
+import { resolveSearchBinary } from "../../capabilities/search/binary.ts";
 import {
   SRT_VERSION,
   probeSrtSandbox,
@@ -136,8 +136,9 @@ async function defaultSandboxProbe(
 async function defaultModelProbe(
   paths: ProjectPaths,
   config: CodepunkConfig,
+  environment: NodeJS.ProcessEnv,
 ): Promise<string | null> {
-  return probeConfiguredModel(paths, config);
+  return probeConfiguredModel(paths, config, environment);
 }
 
 async function defaultShellProbe(
@@ -294,7 +295,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
       : defaultSandboxProbe(options.paths, platform),
     typeof options.modelProbe === "function"
       ? options.modelProbe()
-      : defaultModelProbe(options.paths, options.config),
+      : defaultModelProbe(options.paths, options.config, environment),
     resolveSearchBinary("rg", environment),
     resolveSearchBinary("fd", environment),
     inspectMcpDoctorCheck(),
