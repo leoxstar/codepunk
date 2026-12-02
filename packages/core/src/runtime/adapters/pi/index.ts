@@ -359,6 +359,8 @@ function buildHostWrapAndExtension(input: {
     setLastMemoryDigestSha: lifecycle.setLastMemoryDigestSha,
     getLastAssistantStopReason: lifecycle.getLastAssistantStopReason,
     setLastAssistantStopReason: lifecycle.setLastAssistantStopReason,
+    getLastAssistantErrorMessage: lifecycle.getLastAssistantErrorMessage,
+    setLastAssistantErrorMessage: lifecycle.setLastAssistantErrorMessage,
     getBeforeStopAttempt: lifecycle.getBeforeStopAttempt,
     setBeforeStopAttempt: lifecycle.setBeforeStopAttempt,
     getBeforeStopBlockedReason: lifecycle.getBeforeStopBlockedReason,

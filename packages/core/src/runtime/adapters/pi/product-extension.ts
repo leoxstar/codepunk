@@ -20,6 +20,7 @@ import type {
 import type { AgentState } from "codepunk-protocol";
 import { HookBlockedError } from "../../../capabilities/hooks/hooks.ts";
 import { expandPromptFileSlices } from "../../../state/context/index.ts";
+import { redactOutputPreview } from "../../../foundation/artifacts/index.ts";
 import { outputSha } from "../../../foundation/evidence/index.ts";
 import { isFallbackModel } from "../../../state/model/fallback.ts";
 import { modelUsageFromMessage } from "../../../state/model/index.ts";
@@ -86,6 +87,8 @@ export interface ProductExtensionDeps {
   setLastMemoryDigestSha: (value: string | null) => void;
   getLastAssistantStopReason: () => string | null;
   setLastAssistantStopReason: (value: string | null) => void;
+  getLastAssistantErrorMessage: () => string | null;
+  setLastAssistantErrorMessage: (value: string | null) => void;
   getBeforeStopAttempt: () => number;
   setBeforeStopAttempt: (value: number) => void;
   getBeforeStopBlockedReason: () => string | null;
@@ -336,6 +339,17 @@ function registerContextAndSessionHooks(
     const currentRunId = deps.getCurrentRunId();
     if (event.message.role === "assistant") {
       deps.setLastAssistantStopReason(event.message.stopReason);
+      const rawError =
+        event.message.stopReason === "error" &&
+        "errorMessage" in event.message &&
+        typeof event.message.errorMessage === "string"
+          ? event.message.errorMessage.trim()
+          : "";
+      deps.setLastAssistantErrorMessage(
+        rawError.length > 0
+          ? redactOutputPreview(rawError).slice(0, 512)
+          : null,
+      );
       const usage = modelUsageFromMessage(event);
       if (usage !== null) {
         await deps.appendEvent("model/usage", {
@@ -544,10 +558,13 @@ function registerAgentLifecycleHooks(
       : deps.getLastAssistantStopReason() === "error" || blockedReason !== null
         ? "failed"
         : "settled";
-    await deps.endRun(
-      runState,
-      blockedReason !== null ? "before_stop_blocked" : null,
-    );
+    const termination =
+      blockedReason !== null
+        ? "before_stop_blocked"
+        : deps.getLastAssistantStopReason() === "error"
+          ? deps.getLastAssistantErrorMessage()
+          : null;
+    await deps.endRun(runState, termination);
     if (runState === "settled") {
       await deps.maybeSummarizeSession("settled");
     }

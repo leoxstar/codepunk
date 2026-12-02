@@ -56,6 +56,8 @@ export interface HostRunController {
   setLastMemoryDigestSha(value: string | null): void;
   getLastAssistantStopReason(): string | null;
   setLastAssistantStopReason(value: string | null): void;
+  getLastAssistantErrorMessage(): string | null;
+  setLastAssistantErrorMessage(value: string | null): void;
   getBeforeStopAttempt(): number;
   setBeforeStopAttempt(value: number): void;
   getBeforeStopBlockedReason(): string | null;
@@ -271,6 +273,7 @@ export function createHostRunController(input: {
       usedCostUsd >= options.budget.maxCostUsd);
 
   let lastAssistantStopReason: string | null = null;
+  let lastAssistantErrorMessage: string | null = null;
   let beforeStopAttempt = 0;
   let beforeStopBlockedReason: string | null = null;
   let lastMemoryDigestSha: string | null = null;
@@ -380,6 +383,7 @@ export function createHostRunController(input: {
     }
     const pending = (async () => {
       lastAssistantStopReason = null;
+      lastAssistantErrorMessage = null;
       beforeStopAttempt = 0;
       beforeStopBlockedReason = null;
       await options.onRunStart?.(currentRunId);
@@ -488,6 +492,10 @@ export function createHostRunController(input: {
     getLastAssistantStopReason: () => lastAssistantStopReason,
     setLastAssistantStopReason: (value) => {
       lastAssistantStopReason = value;
+    },
+    getLastAssistantErrorMessage: () => lastAssistantErrorMessage,
+    setLastAssistantErrorMessage: (value) => {
+      lastAssistantErrorMessage = value;
     },
     getBeforeStopAttempt: () => beforeStopAttempt,
     setBeforeStopAttempt: (value) => {
