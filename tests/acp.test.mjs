@@ -698,6 +698,7 @@ test("runtime control backend expires idle leases and refuses a second run", asy
     },
     planMode: { async enter() {} },
     approval: { answer() {} },
+    async dispose() {},
   };
   const backend = new core.RuntimeControlBackend({
     cwd: process.cwd(),
@@ -771,6 +772,7 @@ test("runtime control backend rejects a resolved prompt with failed run/end", as
     },
     planMode: { async enter() {} },
     approval: { answer() {} },
+    async dispose() {},
   };
   const backend = new core.RuntimeControlBackend({
     cwd: process.cwd(),
@@ -1597,6 +1599,7 @@ test("ACP redacts secrets in error.data.details and streamed tool updates", asyn
   );
   const failed = messages.find((m) => m.id === 3);
   assert.equal(failed.error.code, 49006);
+  assert.equal(failed.error.message.includes(secretToken), false);
   assert.equal(failed.error.data.details.includes(secretToken), false);
 });
 
@@ -1629,7 +1632,7 @@ test("ACP runtime with allowUnsandboxedShell: false never falls back to Unsandbo
   });
 });
 
-test("ACP propagates backend failure details in error.data.details", async () => {
+test("ACP propagates backend failure details in error.message and error.data.details", async () => {
   const messages = await runAcp(
     [
       rpc("initialize", { protocolVersion: 1 }, 1),
@@ -1640,5 +1643,187 @@ test("ACP propagates backend failure details in error.data.details", async () =>
   );
   const failed = messages.find((m) => m.id === 3);
   assert.equal(failed.error.code, 49006);
+  assert.equal(failed.error.message, "ACP backend failed: model failed");
   assert.equal(failed.error.data.details, "model failed");
+});
+
+test("RuntimeControlBackend surfaces assistant errorMessage when run/end termination is null", async () => {
+  const events = [];
+  const runtime = {
+    session: {
+      sessionId: "session-api-400",
+      allEvents: events,
+    },
+    runId: "run-api-400",
+    host: {
+      session: {
+        messages: [],
+        async prompt() {
+          this.messages.push({
+            role: "assistant",
+            content: [],
+            stopReason: "error",
+            errorMessage:
+              "magpie API error (400): itok: Invalid request. Check the request body and try again.",
+          });
+          events.push({
+            type: "codepunk/event",
+            version: 1,
+            seq: 1,
+            at: "2026-12-01T16:10:30.796Z",
+            kind: "run/end",
+            data: {
+              run_id: "run-api-400",
+              state: "failed",
+              termination: null,
+              evidence_head: null,
+              actor: "local-user",
+            },
+          });
+        },
+        async steer() {},
+        async abort() {},
+      },
+    },
+    planMode: { async enter() {} },
+    approval: { answer() {} },
+    async dispose() {},
+  };
+  const backend = new core.RuntimeControlBackend({
+    cwd: process.cwd(),
+    createRuntime: async () => runtime,
+  });
+  const messages = await runAcp(
+    [
+      rpc("initialize", { protocolVersion: 1 }, 1),
+      rpc("session/new", { cwd: process.cwd() }, 2),
+      rpc(
+        "session/prompt",
+        { sessionId: "session-api-400", prompt: "trigger 400" },
+        3,
+      ),
+    ],
+    backend,
+  );
+  const failed = messages.find((m) => m.id === 3);
+  assert.equal(failed.error.code, 49006);
+  assert.match(
+    failed.error.message,
+    /ACP backend failed: magpie API error \(400\)/u,
+  );
+  assert.match(failed.error.data.details, /magpie API error \(400\)/u);
+});
+
+test("RuntimeControlBackend lazy prepareSession returns session/new immediately and warms runtime for prompt or cancels on close", async () => {
+  let startedCount = 0;
+  let disposedCount = 0;
+  let releaseStart;
+  const startGate = new Promise((resolve) => {
+    releaseStart = resolve;
+  });
+  const backend = new core.RuntimeControlBackend({
+    cwd: process.cwd(),
+    prepareSession: async () => ({
+      sessionId: "lazy-session-1",
+      runId: "lazy-run-1",
+      autonomyProfile: "ask",
+      startRuntime: async (signal) => {
+        startedCount += 1;
+        await startGate;
+        if (signal.aborted) {
+          return null;
+        }
+        const events = [];
+        return {
+          session: { sessionId: "lazy-session-1", allEvents: events },
+          runId: "lazy-run-1",
+          autonomy: { profile: "ask" },
+          planMode: {
+            state: () => ({ mode: "idle" }),
+            async enter() {},
+            async exit() {},
+          },
+          host: {
+            session: {
+              messages: [],
+              async prompt() {
+                this.messages.push({
+                  role: "assistant",
+                  content: [{ type: "text", text: "lazy ready" }],
+                });
+                events.push({
+                  type: "codepunk/event",
+                  version: 1,
+                  seq: 1,
+                  at: "2026-12-01T16:10:30.796Z",
+                  kind: "run/end",
+                  data: {
+                    run_id: "lazy-run-1",
+                    state: "settled",
+                    termination: null,
+                    evidence_head: null,
+                    actor: "local-user",
+                  },
+                });
+              },
+              async steer() {},
+              async abort() {},
+            },
+          },
+          approval: { answer() {} },
+          async dispose() {
+            disposedCount += 1;
+          },
+        };
+      },
+    }),
+    createRuntime: async () => {
+      throw new Error("should not call eager createRuntime");
+    },
+  });
+
+  const opened = await backend.newSession(["runs:write"]);
+  assert.equal(opened.sessionId, "lazy-session-1");
+  assert.equal(startedCount, 0);
+  assert.equal(backend.getModeState("lazy-session-1")?.currentModeId, "ask");
+
+  const runPromise = backend.run({
+    sessionId: "lazy-session-1",
+    prompt: "hello",
+    reason: "lazy test",
+    writerLease: opened.writerLease,
+  });
+  releaseStart();
+  const res = await runPromise;
+  assert.equal(startedCount, 1);
+  assert.equal(res.assistantText, "lazy ready");
+  await backend.close();
+  assert.equal(disposedCount, 1);
+
+  // Verify close() before warmup cancels cleanly without ever starting runtime.
+  let cancelledStartCount = 0;
+  const cancelBackend = new core.RuntimeControlBackend({
+    cwd: process.cwd(),
+    prepareSession: async () => ({
+      sessionId: "lazy-cancel-1",
+      runId: "lazy-run-2",
+      autonomyProfile: "read-only",
+      startRuntime: async () => {
+        cancelledStartCount += 1;
+        return null;
+      },
+    }),
+    createRuntime: async () => {
+      throw new Error("should not call eager createRuntime");
+    },
+  });
+  await cancelBackend.newSession(["runs:write"]);
+  assert.equal(
+    cancelBackend.getModeState("lazy-cancel-1")?.currentModeId,
+    "read-only",
+  );
+  cancelBackend.warmSession("lazy-cancel-1");
+  await cancelBackend.close();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(cancelledStartCount, 0);
 });

@@ -93,6 +93,13 @@ export interface ControlSessionOpenOptions {
   cwd?: string;
 }
 
+export interface PreparedControlSession {
+  sessionId: string;
+  runId: string;
+  autonomyProfile?: "read-only" | "ask" | "scoped";
+  startRuntime: (signal: AbortSignal) => Promise<CodepunkRuntime | null>;
+}
+
 export interface ControlRunResult extends DaemonControlResult {
   assistantText?: string;
   streamedAssistantText?: boolean;
@@ -118,6 +125,7 @@ export interface ControlBackend {
   setModel?(sessionId: string, modelRef: string): Promise<void>;
   setMode?(sessionId: string, modeId: AcpModeId): Promise<AcpModeId>;
   getModeState?(sessionId: string): AcpSessionModeState | null;
+  warmSession?(sessionId: string): void;
   getHistoryUpdates?(sessionId: string): readonly AcpSessionUpdate[];
   steer(request: ControlAction): Promise<DaemonControlResult>;
   stop(request: ControlAction): Promise<DaemonControlResult>;
@@ -128,7 +136,13 @@ export interface ControlBackend {
 }
 
 interface OpenRuntime {
-  runtime: CodepunkRuntime;
+  runtime: CodepunkRuntime | null;
+  runtimePromise: Promise<CodepunkRuntime | null> | null;
+  startRuntime:
+    ((signal: AbortSignal) => Promise<CodepunkRuntime | null>) | null;
+  warmupTimer: NodeJS.Timeout | null;
+  abortStart: AbortController | null;
+  initialAutonomyProfile: "read-only" | "ask" | "scoped";
   lease: DaemonWriterLease;
   activeRun: boolean;
   leaseHeartbeat: NodeJS.Timeout | null;
@@ -146,6 +160,31 @@ function extractLatestAssistantText(messages: readonly unknown[]): string {
   return "";
 }
 
+function extractLatestAssistantError(
+  messages: readonly unknown[] | undefined,
+): string | null {
+  if (!Array.isArray(messages)) {
+    return null;
+  }
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const candidate = messages[i] as
+      | { role?: unknown; stopReason?: unknown; errorMessage?: unknown }
+      | undefined;
+    if (candidate?.role !== "assistant") {
+      continue;
+    }
+    if (
+      candidate.stopReason === "error" &&
+      typeof candidate.errorMessage === "string" &&
+      candidate.errorMessage.trim().length > 0
+    ) {
+      return candidate.errorMessage.trim();
+    }
+    return null;
+  }
+  return null;
+}
+
 export class RuntimeControlBackend implements ControlBackend {
   private readonly sessions = new Map<string, OpenRuntime>();
   private nextEventSeq = 1;
@@ -155,6 +194,9 @@ export class RuntimeControlBackend implements ControlBackend {
       sessionId?: string;
       cwd?: string;
     }) => Promise<CodepunkRuntime>;
+    prepareSession?: (
+      options?: ControlSessionOpenOptions,
+    ) => Promise<PreparedControlSession>;
     now?: () => Date;
   };
 
@@ -164,6 +206,9 @@ export class RuntimeControlBackend implements ControlBackend {
       sessionId?: string;
       cwd?: string;
     }) => Promise<CodepunkRuntime>;
+    prepareSession?: (
+      options?: ControlSessionOpenOptions,
+    ) => Promise<PreparedControlSession>;
     now?: () => Date;
   }) {
     this.options = options;
@@ -173,6 +218,28 @@ export class RuntimeControlBackend implements ControlBackend {
     _scopes: readonly DaemonScope[],
     options?: ControlSessionOpenOptions,
   ): Promise<{ sessionId: string; writerLease: DaemonWriterLease }> {
+    if (this.options.prepareSession !== undefined) {
+      const prepared = await this.options.prepareSession(options);
+      const now = this.now();
+      const writerLease = this.leaseForIds(
+        prepared.sessionId,
+        prepared.runId,
+        now,
+      );
+      const abortStart = new AbortController();
+      this.sessions.set(prepared.sessionId, {
+        runtime: null,
+        runtimePromise: null,
+        startRuntime: prepared.startRuntime,
+        warmupTimer: null,
+        abortStart,
+        initialAutonomyProfile: prepared.autonomyProfile ?? "ask",
+        lease: writerLease,
+        activeRun: false,
+        leaseHeartbeat: null,
+      });
+      return { sessionId: prepared.sessionId, writerLease };
+    }
     const runtime = await this.options.createRuntime(
       options?.cwd === undefined ? undefined : { cwd: options.cwd },
     );
@@ -180,11 +247,59 @@ export class RuntimeControlBackend implements ControlBackend {
     const writerLease = this.lease(runtime, now);
     this.sessions.set(runtime.session.sessionId, {
       runtime,
+      runtimePromise: null,
+      startRuntime: null,
+      warmupTimer: null,
+      abortStart: null,
+      initialAutonomyProfile: runtime.autonomy?.profile ?? "ask",
       lease: writerLease,
       activeRun: false,
       leaseHeartbeat: null,
     });
     return { sessionId: runtime.session.sessionId, writerLease };
+  }
+
+  warmSession(sessionId: string): void {
+    const open = this.sessions.get(sessionId);
+    if (
+      open === undefined ||
+      open.runtime !== null ||
+      open.runtimePromise !== null ||
+      open.startRuntime === null ||
+      open.warmupTimer !== null
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      open.warmupTimer = null;
+      void this.beginRuntimeStart(open);
+    }, 25);
+    timer.unref();
+    open.warmupTimer = timer;
+  }
+
+  private beginRuntimeStart(
+    open: OpenRuntime,
+  ): Promise<CodepunkRuntime | null> | null {
+    if (open.runtimePromise !== null) {
+      return open.runtimePromise;
+    }
+    if (open.warmupTimer !== null) {
+      clearTimeout(open.warmupTimer);
+      open.warmupTimer = null;
+    }
+    if (open.startRuntime === null || open.abortStart === null) {
+      return null;
+    }
+    if (open.abortStart.signal.aborted) {
+      return null;
+    }
+    const start = open.startRuntime;
+    open.startRuntime = null;
+    const promise = start(open.abortStart.signal);
+    void promise.catch(() => undefined);
+    open.runtimePromise = promise;
+    return promise;
   }
 
   async loadSession(
@@ -214,11 +329,38 @@ export class RuntimeControlBackend implements ControlBackend {
     const writerLease = this.lease(runtime, this.now());
     this.sessions.set(runtime.session.sessionId, {
       runtime,
+      runtimePromise: null,
+      startRuntime: null,
+      warmupTimer: null,
+      abortStart: null,
+      initialAutonomyProfile: runtime.autonomy?.profile ?? "ask",
       lease: writerLease,
       activeRun: false,
       leaseHeartbeat: null,
     });
     return { sessionId: runtime.session.sessionId, writerLease };
+  }
+
+  private async ensureRuntime(open: OpenRuntime): Promise<CodepunkRuntime> {
+    if (open.runtime !== null) {
+      return open.runtime;
+    }
+    const pending = open.runtimePromise ?? this.beginRuntimeStart(open);
+    if (pending === null) {
+      throw new ControlNotFoundError(
+        `control session ${open.lease.session_id} was closed`,
+      );
+    }
+    const resolved = await pending;
+    if (resolved === null) {
+      throw new ControlNotFoundError(
+        `control session ${open.lease.session_id} was closed`,
+      );
+    }
+    open.runtime = resolved;
+    open.runtimePromise = null;
+    open.abortStart = null;
+    return resolved;
   }
 
   async setModel(sessionId: string, modelRef: string): Promise<void> {
@@ -228,7 +370,8 @@ export class RuntimeControlBackend implements ControlBackend {
         `control session ${sessionId} was not found`,
       );
     }
-    await open.runtime.host.setModel(modelRef);
+    const runtime = open.runtime ?? (await this.ensureRuntime(open));
+    await runtime.host.setModel(modelRef);
   }
 
   getModeState(sessionId: string): AcpSessionModeState | null {
@@ -236,8 +379,9 @@ export class RuntimeControlBackend implements ControlBackend {
     if (open === undefined) {
       return null;
     }
-    const profile = open.runtime.autonomy?.profile ?? "ask";
-    const planState = open.runtime.planMode?.state?.();
+    const profile =
+      open.runtime?.autonomy?.profile ?? open.initialAutonomyProfile;
+    const planState = open.runtime?.planMode?.state?.();
     const currentModeId: AcpModeId =
       profile === "read-only"
         ? "read-only"
@@ -275,14 +419,15 @@ export class RuntimeControlBackend implements ControlBackend {
 
   async setMode(sessionId: string, modeId: AcpModeId): Promise<AcpModeId> {
     const open = this.open({ sessionId });
-    const profile = open.runtime.autonomy?.profile ?? "ask";
+    const runtime = open.runtime ?? (await this.ensureRuntime(open));
+    const profile = runtime.autonomy?.profile ?? "ask";
     if (modeId === "plan") {
       if (profile === "read-only") {
         throw new ControlScopeError(
           "cannot switch to plan mode from a read-only session",
         );
       }
-      await open.runtime.planMode.enter();
+      await runtime.planMode.enter();
       return "plan";
     }
     if (modeId === "ask") {
@@ -291,7 +436,7 @@ export class RuntimeControlBackend implements ControlBackend {
           "cannot widen a read-only session to ask mode live",
         );
       }
-      await open.runtime.planMode.exit();
+      await runtime.planMode.exit();
       return "ask";
     }
     if (profile === "read-only") {
@@ -304,7 +449,7 @@ export class RuntimeControlBackend implements ControlBackend {
 
   getHistoryUpdates(sessionId: string): readonly AcpSessionUpdate[] {
     const open = this.sessions.get(sessionId);
-    if (open === undefined) {
+    if (open === undefined || open.runtime === null) {
       return [];
     }
     const messages = (
@@ -327,6 +472,7 @@ export class RuntimeControlBackend implements ControlBackend {
     open.activeRun = true;
     this.startLeaseHeartbeat(open);
     try {
+      const runtime = open.runtime ?? (await this.ensureRuntime(open));
       const events = [
         this.event(
           request.sessionId,
@@ -339,7 +485,7 @@ export class RuntimeControlBackend implements ControlBackend {
         request.onUpdate === undefined
           ? null
           : createPiToAcpUpdateBridge(request.onUpdate);
-      const sessionWithSubscribe = open.runtime.host.session as {
+      const sessionWithSubscribe = runtime.host.session as {
         subscribe?: (listener: (event: unknown) => void) => () => void;
       };
       const unsubscribe =
@@ -350,9 +496,9 @@ export class RuntimeControlBackend implements ControlBackend {
           : null;
       let failure: string | null = null;
       try {
-        const before = open.runtime.session.allEvents.length;
-        await open.runtime.host.session.prompt(request.prompt);
-        failure = this.runFailure(open.runtime, before);
+        const before = runtime.session.allEvents.length;
+        await runtime.host.session.prompt(request.prompt);
+        failure = this.runFailure(runtime, before);
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
       } finally {
@@ -373,7 +519,7 @@ export class RuntimeControlBackend implements ControlBackend {
         this.event(request.sessionId, open.lease.run_id, "control/completed"),
       );
       const messages = (
-        open.runtime.host.session as { messages?: readonly unknown[] }
+        runtime.host.session as { messages?: readonly unknown[] }
       ).messages;
       const assistantText = Array.isArray(messages)
         ? extractLatestAssistantText(messages)
@@ -405,8 +551,12 @@ export class RuntimeControlBackend implements ControlBackend {
     if (terminal.data.state === "settled") {
       return null;
     }
+    const messages = (
+      runtime.host?.session as { messages?: readonly unknown[] } | undefined
+    )?.messages;
     return (
       terminal.data.termination ??
+      extractLatestAssistantError(messages) ??
       `run ended with terminal state ${terminal.data.state}`
     );
   }
@@ -414,7 +564,8 @@ export class RuntimeControlBackend implements ControlBackend {
   async steer(request: ControlAction): Promise<DaemonControlResult> {
     const open = this.open(request);
     this.assertLease(open, request.writerLease);
-    await open.runtime.host.session.steer(request.message);
+    const runtime = open.runtime ?? (await this.ensureRuntime(open));
+    await runtime.host.session.steer(request.message);
     return this.result(request, open.lease, [
       this.event(
         request.sessionId,
@@ -434,7 +585,16 @@ export class RuntimeControlBackend implements ControlBackend {
   async stop(request: ControlAction): Promise<DaemonControlResult> {
     const open = this.open(request);
     this.assertLease(open, request.writerLease);
-    await open.runtime.host.session.abort();
+    if (open.runtime !== null) {
+      await open.runtime.host.session.abort();
+    } else if (open.runtimePromise !== null) {
+      const runtime = await open.runtimePromise.catch(() => null);
+      if (runtime !== null) {
+        open.runtime = runtime;
+        open.runtimePromise = null;
+        await runtime.host.session.abort();
+      }
+    }
     return this.result(request, open.lease, [
       this.event(
         request.sessionId,
@@ -448,7 +608,8 @@ export class RuntimeControlBackend implements ControlBackend {
   async plan(request: ControlAction): Promise<DaemonControlResult> {
     const open = this.open(request);
     this.assertLease(open, request.writerLease);
-    await open.runtime.planMode.enter();
+    const runtime = open.runtime ?? (await this.ensureRuntime(open));
+    await runtime.planMode.enter();
     return this.result(request, open.lease, [
       this.event(
         request.sessionId,
@@ -468,8 +629,9 @@ export class RuntimeControlBackend implements ControlBackend {
   async goal(request: ControlAction): Promise<DaemonControlResult> {
     const open = this.open(request);
     this.assertLease(open, request.writerLease);
+    const runtime = open.runtime ?? (await this.ensureRuntime(open));
     const controller = new GoalController(
-      open.runtime.session,
+      runtime.session,
       this.options.now === undefined ? {} : { now: this.options.now },
     );
     await controller.set(request.message);
@@ -492,7 +654,8 @@ export class RuntimeControlBackend implements ControlBackend {
   async approve(request: ControlApproval): Promise<DaemonControlResult> {
     const open = this.open(request);
     this.assertLease(open, request.writerLease);
-    const result = open.runtime.approval.answer(
+    const runtime = open.runtime ?? (await this.ensureRuntime(open));
+    const result = runtime.approval.answer(
       request.approvalId,
       request.nonceSha256,
       request.approved,
@@ -515,7 +678,20 @@ export class RuntimeControlBackend implements ControlBackend {
     this.sessions.clear();
     for (const open of sessions) {
       this.stopLeaseHeartbeat(open);
-      await open.runtime.dispose().catch(() => undefined);
+      if (open.warmupTimer !== null) {
+        clearTimeout(open.warmupTimer);
+        open.warmupTimer = null;
+      }
+      open.startRuntime = null;
+      open.abortStart?.abort();
+      const runtime =
+        open.runtime ??
+        (open.runtimePromise !== null
+          ? await open.runtimePromise.catch(() => null)
+          : null);
+      if (runtime !== null) {
+        await runtime.dispose().catch(() => undefined);
+      }
     }
   }
 
@@ -548,9 +724,17 @@ export class RuntimeControlBackend implements ControlBackend {
   }
 
   private lease(runtime: CodepunkRuntime, now: Date): DaemonWriterLease {
+    return this.leaseForIds(runtime.session.sessionId, runtime.runId, now);
+  }
+
+  private leaseForIds(
+    sessionId: string,
+    runId: string,
+    now: Date,
+  ): DaemonWriterLease {
     return {
-      session_id: runtime.session.sessionId,
-      run_id: runtime.runId,
+      session_id: sessionId,
+      run_id: runId,
       token: randomUUID(),
       channel_id: "codepunk-acp",
       expires_at: new Date(

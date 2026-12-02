@@ -54,6 +54,7 @@ export interface AcpServerOptions {
   maxResponseBytes?: number;
   agentVersion?: string;
   loadModelState?: (cwd?: string) => Promise<AcpSessionModelState | null>;
+  onInitialize?: () => void;
 }
 
 interface AcpSessionState {
@@ -151,6 +152,7 @@ export class AcpServer {
   private readonly agentVersion: string;
   private readonly loadModelState:
     ((cwd?: string) => Promise<AcpSessionModelState | null>) | undefined;
+  private readonly onInitialize: (() => void) | undefined;
   private readonly sessions = new Map<string, AcpSessionState>();
   private readonly activeRuns = new Map<string, AcpRunState>();
   private readonly tasks = new Set<Promise<void>>();
@@ -173,6 +175,7 @@ export class AcpServer {
     this.maxResponseBytes = options.maxResponseBytes ?? ACP_RESPONSE_MAX_BYTES;
     this.agentVersion = options.agentVersion ?? CODEPUNK_VERSION;
     this.loadModelState = options.loadModelState;
+    this.onInitialize = options.onInitialize;
   }
 
   async requestPermission(
@@ -384,6 +387,7 @@ export class AcpServer {
             "ACP v1 wraps additive daemon v1 control; JSON-RPC errors are ACP-only",
         } as AcpInitializeResult,
       });
+      this.onInitialize?.();
       return;
     }
     this.mode = "standard";
@@ -408,6 +412,7 @@ export class AcpServer {
       id: request.id,
       result,
     });
+    this.onInitialize?.();
   }
 
   private async handleNewSession(
@@ -433,11 +438,13 @@ export class AcpServer {
         request.params !== undefined && "cwd" in request.params
           ? request.params.cwd
           : undefined;
-      const session = await this.backend.newSession(
-        effectiveScopes,
-        cwd === undefined ? undefined : { cwd },
-      );
-      const modelState = await this.currentModelState(cwd);
+      const [session, modelState] = await Promise.all([
+        this.backend.newSession(
+          effectiveScopes,
+          cwd === undefined ? undefined : { cwd },
+        ),
+        this.currentModelState(cwd),
+      ]);
       const modeState = this.currentModeState(session.sessionId);
       this.sessions.set(session.sessionId, {
         sessionId: session.sessionId,
@@ -458,6 +465,7 @@ export class AcpServer {
           id: request.id,
           result,
         });
+        this.backend.warmSession?.(session.sessionId);
         return;
       }
       this.writeResponse({
@@ -469,6 +477,7 @@ export class AcpServer {
           writerLease: session.writerLease,
         } as AcpSessionNewResult,
       });
+      this.backend.warmSession?.(session.sessionId);
     } catch (error) {
       this.writeError(request.id, this.errorCode(error), errorDetails(error));
     }
@@ -953,13 +962,18 @@ export class AcpServer {
       trimmedDetails !== undefined && trimmedDetails.length > 0
         ? redactOutputPreview(trimmedDetails).slice(0, 512)
         : undefined;
+    const baseMessage =
+      ACP_ERROR_MESSAGES[String(code) as keyof typeof ACP_ERROR_MESSAGES];
+    const message =
+      redactedDetails !== undefined
+        ? `${baseMessage}: ${redactedDetails}`.slice(0, 512)
+        : baseMessage;
     this.writeResponse({
       jsonrpc: "2.0",
       id,
       error: {
         code,
-        message:
-          ACP_ERROR_MESSAGES[String(code) as keyof typeof ACP_ERROR_MESSAGES],
+        message,
         ...(redactedDetails !== undefined
           ? { data: { details: redactedDetails } }
           : {}),

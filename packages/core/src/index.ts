@@ -334,11 +334,9 @@ export {
   generateImage,
   type GeneratedImage,
 } from "./capabilities/product/images.ts";
-export {
-  AcpApprovalChannel,
-  AcpServer,
-  DaemonServer,
-  RuntimeControlBackend,
-} from "./runtime/daemon/index.ts";
+export { AcpApprovalChannel } from "./runtime/daemon/acp-approval.ts";
+export { AcpServer } from "./runtime/daemon/acp.ts";
+export { RuntimeControlBackend } from "./runtime/daemon/control.ts";
+export { DaemonServer } from "./runtime/daemon/server.ts";
 export { DaemonClient, DaemonClientError } from "./runtime/daemon/client.ts";
 export { daemonSocketPath } from "./runtime/daemon/paths.ts";
