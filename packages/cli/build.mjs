@@ -232,8 +232,24 @@ async function main() {
 
   cleanStaleBundleOutputs(path.join(CLI_DIR, "dist"));
 
+  function externalizeRelativeImportPlugin(filter, targetPath) {
+    return {
+      name: `externalize-${targetPath}`,
+      setup(build) {
+        build.onResolve({ filter }, () => ({
+          path: targetPath,
+          external: true,
+        }));
+      },
+    };
+  }
+
   await esbuild.build({
-    entryPoints: [path.join(CLI_DIR, "src", "index.ts")],
+    entryPoints: {
+      index: path.join(CLI_DIR, "src", "index.ts"),
+      "cli-main": path.join(CLI_DIR, "src", "cli-main.ts"),
+      "acp-runtime": path.join(CLI_DIR, "src", "commands", "acp-runtime.ts"),
+    },
     bundle: true,
     splitting: true,
     minify: true,
@@ -248,7 +264,38 @@ async function main() {
       js: "import { createRequire as __nodeCreateRequire } from 'node:module'; const require = __nodeCreateRequire(import.meta.url);",
     },
     external: deriveExternals(cliPkg),
-    plugins: [expandCoreBarrelPlugin()],
+    plugins: [
+      externalizeRelativeImportPlugin(/^\.\/acp-entry\.ts$/, "./acp-entry.js"),
+      expandCoreBarrelPlugin(),
+    ],
+    define,
+  });
+
+  // Bundle the lightweight ACP server + fast session/model handshake into a
+  // single self-contained file so `codepunk acp` avoids multi-chunk NTFS
+  // waterfalls on Windows while keeping `acp-runtime.js` lazily loaded.
+  await esbuild.build({
+    entryPoints: [path.join(CLI_DIR, "src", "acp-entry.ts")],
+    bundle: true,
+    splitting: false,
+    minify: true,
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    sourcemap,
+    allowOverwrite: true,
+    outfile: path.join(CLI_DIR, "dist", "acp-entry.js"),
+    banner: {
+      js: "import { createRequire as __nodeCreateRequire } from 'node:module'; const require = __nodeCreateRequire(import.meta.url);",
+    },
+    external: deriveExternals(cliPkg),
+    plugins: [
+      externalizeRelativeImportPlugin(
+        /^\.\/acp-runtime\.ts$/,
+        "./acp-runtime.js",
+      ),
+      expandCoreBarrelPlugin(),
+    ],
     define,
   });
 
