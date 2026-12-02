@@ -102,20 +102,25 @@ export async function bootstrapRuntimeWorkspace(
     directories: options.additionalDirs ?? [],
   });
   const paths = projectPaths(project, home, additionalRoots);
-  const workspaceTrust = await resolveWorkspaceTrust({
-    cwd: project.cwd,
-    root: project.deliveryRoot,
-    home: paths.home,
-    includeSkills: !disableSkills,
-    includeInstructions: !bare,
-    ...(options.projectTrust === undefined
-      ? {}
-      : {
-          override: options.projectTrust,
-          source: options.projectTrustSource ?? ("flag" as const),
-          savedPath: options.projectTrustSavedPath ?? null,
-        }),
-  });
+  const [workspaceTrust] = await Promise.all([
+    resolveWorkspaceTrust({
+      cwd: project.cwd,
+      root: project.deliveryRoot,
+      home: paths.home,
+      includeSkills: !disableSkills,
+      includeInstructions: !bare,
+      ...(options.projectTrust === undefined
+        ? {}
+        : {
+            override: options.projectTrust,
+            source: options.projectTrustSource ?? ("flag" as const),
+            savedPath: options.projectTrustSavedPath ?? null,
+          }),
+    }),
+    initializeStateVersion(paths.home).then(() =>
+      ensureCodepunkHome(paths.home),
+    ),
+  ]);
   const hooks = new HookRunner({
     deliveryRoot: paths.deliveryRoot,
     userHome: paths.home,
@@ -127,8 +132,6 @@ export async function bootstrapRuntimeWorkspace(
   const projectConfigSafety = projectResourceRequested
     ? await assertProjectConfigSafe(paths)
     : "project config and policy are not trusted";
-  await initializeStateVersion(paths.home);
-  await ensureCodepunkHome(paths.home);
   await ensureProjectRegistration(project, paths);
   if (projectConfigSafety === null && projectResourceRequested) {
     await ensureProjectConfigDir(paths);
@@ -192,11 +195,59 @@ export async function bootstrapRuntimeWorkspace(
   if (filesystemIssue !== null) {
     throw new Error(filesystemIssue);
   }
-  const policy = await loadPolicyFiles(paths, {
-    projectTrusted: workspaceTrust.grants.policy,
+  const readOnly = config.autonomy.profile === "read-only";
+  if (disablePlugins && options.allowPlugins === true) {
+    throw new Error(
+      "plugins cannot be enabled when the session disables plugins",
+    );
+  }
+  if (readOnly && options.allowPlugins === true) {
+    throw new Error(
+      "plugins cannot be enabled in read-only mode; choose standard or pass a different autonomy profile",
+    );
+  }
+  const pluginsAllowed =
+    !disablePlugins &&
+    !readOnly &&
+    options.headless !== true &&
+    (options.allowPlugins === true || config.plugins.enabled === true);
+  let loadedPlugins: IsolatedPluginBundle | null = null;
+  resourceCleanups.push(async () => {
+    await loadedPlugins?.close();
   });
+  const [policy, projectMcpFiles, headlessPolicy, memory, plugins, skills] =
+    await Promise.all([
+      loadPolicyFiles(paths, {
+        projectTrusted: workspaceTrust.grants.policy,
+      }),
+      findProjectMcpConfigs(paths),
+      options.headlessPolicyPath !== undefined
+        ? loadHeadlessPolicy(options.headlessPolicyPath, paths)
+        : Promise.resolve<HeadlessPolicy | null>(null),
+      MemoryManager.open({
+        paths,
+        enabled: config.memory.enabled,
+        maxTokens: config.memory.max_tokens,
+        defaultScope: config.memory.default_scope,
+        ...(options.now !== undefined ? { now: options.now } : {}),
+      }),
+      loadIsolatedPluginBundle({
+        allowed: pluginsAllowed,
+        extensionDir: path.join(paths.home, "extensions"),
+        ...(options.now !== undefined ? { now: options.now } : {}),
+      }).then((bundle) => {
+        loadedPlugins = bundle;
+        return bundle;
+      }),
+      disableSkills
+        ? Promise.resolve<SkillBundle>({ skills: [], block: "", warnings: [] })
+        : loadSkills({
+            deliveryRoot: paths.deliveryRoot,
+            codepunkHome: paths.home,
+            projectTrusted: workspaceTrust.grants.skills,
+          }),
+    ]);
   loadedConfig.warnings.push(...policy.warnings);
-  const projectMcpFiles = await findProjectMcpConfigs(paths);
   if (!workspaceTrust.grants.config) {
     for (const projectMcpConfig of projectMcpFiles) {
       loadedConfig.warnings.push(
@@ -221,42 +272,8 @@ export async function bootstrapRuntimeWorkspace(
           }.`,
     );
   }
-  let headlessPolicy: HeadlessPolicy | null = null;
-  if (options.headlessPolicyPath !== undefined) {
-    headlessPolicy = await loadHeadlessPolicy(
-      options.headlessPolicyPath,
-      paths,
-    );
-  }
-  const memory = await MemoryManager.open({
-    paths,
-    enabled: config.memory.enabled,
-    maxTokens: config.memory.max_tokens,
-    defaultScope: config.memory.default_scope,
-    ...(options.now !== undefined ? { now: options.now } : {}),
-  });
-  const readOnly = config.autonomy.profile === "read-only";
-  if (disablePlugins && options.allowPlugins === true) {
-    throw new Error(
-      "plugins cannot be enabled when the session disables plugins",
-    );
-  }
-  if (readOnly && options.allowPlugins === true) {
-    throw new Error(
-      "plugins cannot be enabled in read-only mode; choose standard or pass a different autonomy profile",
-    );
-  }
-  const pluginsAllowed =
-    !disablePlugins &&
-    !readOnly &&
-    options.headless !== true &&
-    (options.allowPlugins === true || config.plugins.enabled === true);
-  const plugins = await loadIsolatedPluginBundle({
-    allowed: pluginsAllowed,
-    extensionDir: path.join(paths.home, "extensions"),
-    ...(options.now !== undefined ? { now: options.now } : {}),
-  });
   const pluginState: { current: IsolatedPluginBundle } = { current: plugins };
+  loadedPlugins = null;
   resourceCleanups.push(async () => {
     await pluginState.current.close();
   });
@@ -271,13 +288,6 @@ export async function bootstrapRuntimeWorkspace(
       "read-only autonomy does not load user plugins because plugin code runs outside the tool policy",
     );
   }
-  const skills = disableSkills
-    ? { skills: [], block: "", warnings: [] }
-    : await loadSkills({
-        deliveryRoot: paths.deliveryRoot,
-        codepunkHome: paths.home,
-        projectTrusted: workspaceTrust.grants.skills,
-      });
   const readableSkillFiles = skills.skills.map((skill) => skill.path);
   const skillState: { current: SkillBundle } = { current: skills };
   const writeSet =
@@ -382,6 +392,23 @@ export async function initializeRuntimeServices(input: {
     memory,
   } = workspace;
 
+  const userMcpExistsPromise = fs
+    .access(path.join(paths.home, "mcp.toml"))
+    .then(() => true)
+    .catch(() => false);
+  const configuredContextPromise = loadContext({
+    cwd: paths.cwd,
+    deliveryRoot: paths.deliveryRoot,
+    codepunkHome: paths.home,
+    disabled: disableContext,
+    appendFiles: config.context.append_files.map((entry) => ({ path: entry })),
+    appendText: config.context.append,
+    replaceSystemPrompt: config.context.replace_system_prompt,
+    systemPromptFile: config.context.system_prompt_file,
+    projectTrusted: workspaceTrust.grants.instructions,
+  });
+  void configuredContextPromise.catch(() => undefined);
+
   const modelRuntime = await openModelRuntime(paths);
   let selectedModel = options.model;
   if (selectedModel === undefined) {
@@ -451,10 +478,7 @@ export async function initializeRuntimeServices(input: {
   let mcp: McpBundle;
   let mcpStatus: CodepunkRuntime["mcpStatus"] = "ready";
   let startDeferredMcp = false;
-  const userMcpExists = await fs
-    .access(path.join(paths.home, "mcp.toml"))
-    .then(() => true)
-    .catch(() => false);
+  const userMcpExists = await userMcpExistsPromise;
   const hasMcpConfig =
     userMcpExists ||
     (workspaceTrust.grants.config && projectMcpFiles.length > 0);
@@ -522,17 +546,7 @@ export async function initializeRuntimeServices(input: {
             selectedModel,
             modelRuntime,
           );
-  const configuredContext = await loadContext({
-    cwd: paths.cwd,
-    deliveryRoot: paths.deliveryRoot,
-    codepunkHome: paths.home,
-    disabled: disableContext,
-    appendFiles: config.context.append_files.map((entry) => ({ path: entry })),
-    appendText: config.context.append,
-    replaceSystemPrompt: config.context.replace_system_prompt,
-    systemPromptFile: config.context.system_prompt_file,
-    projectTrusted: workspaceTrust.grants.instructions,
-  });
+  const configuredContext = await configuredContextPromise;
   let state = await session.readAgentState().catch((error: unknown) => {
     throw new Error(
       `cannot read session state: ${

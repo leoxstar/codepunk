@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import {
-  ensurePrivateDir,
+  ensurePrivateDirs,
   posixMetadataIsReliable,
   writeJsonAtomic,
 } from "./fs.ts";
@@ -102,12 +102,41 @@ async function findGitTopLevelFast(
           if (headStat.isFile()) {
             return cursor;
           }
-        } catch {
-          // Incomplete .git dir; let git decide.
+        } catch (headError) {
+          if ((headError as NodeJS.ErrnoException).code === "ENOENT") {
+            // A `.git` directory without HEAD is not a Git repository; match
+            // Git's own discovery and keep walking upward instead of spawning
+            // `git rev-parse`.
+            const parent = path.dirname(cursor);
+            if (parent === cursor) {
+              return null;
+            }
+            cursor = parent;
+            continue;
+          }
         }
         return "fallback";
       }
-      // Worktree / submodule .git file or symlink: defer to git rev-parse.
+      if (stat.isFile()) {
+        // Linked worktrees and submodules use a `.git` file containing
+        // `gitdir: <path>`. Resolve it directly when `<gitdir>/HEAD` exists to
+        // avoid spawning `git rev-parse` (~90ms on Windows).
+        try {
+          const raw = await fs.readFile(gitEntry, "utf8");
+          const match = /^gitdir:\s*(.+?)\s*$/mu.exec(raw);
+          if (match !== null) {
+            const target = path.resolve(cursor, match[1]!);
+            const headStat = await fs.lstat(path.join(target, "HEAD"));
+            if (headStat.isFile()) {
+              return cursor;
+            }
+          }
+        } catch {
+          // Malformed or unreadable `.git` file; defer to git rev-parse.
+        }
+        return "fallback";
+      }
+      // Symlink `.git` entry: defer to git rev-parse.
       return "fallback";
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -261,23 +290,27 @@ export function projectPaths(
 }
 
 export async function ensureCodepunkHome(home: string): Promise<void> {
-  for (const directory of [
-    normalizeAbsolute(home),
-    path.join(home, "sessions"),
-    path.join(home, "memory"),
-    path.join(home, "projects"),
-    path.join(home, "logs"),
-    path.join(home, "cache"),
-  ]) {
-    await ensurePrivateDir(directory);
-  }
+  const normalizedHome = normalizeAbsolute(home);
+  await ensurePrivateDirs(normalizedHome, [
+    path.join(normalizedHome, "sessions"),
+    path.join(normalizedHome, "memory"),
+    path.join(normalizedHome, "projects"),
+    path.join(normalizedHome, "logs"),
+    path.join(normalizedHome, "cache"),
+  ]);
 }
 
 export async function ensureProjectRegistration(
   context: ProjectContext,
   paths: ProjectPaths,
 ): Promise<void> {
-  await ensurePrivateDir(paths.projectDir);
+  await ensurePrivateDirs(paths.projectDir, [
+    paths.sessionsDir,
+    paths.evidenceDir,
+    paths.verdictsDir,
+    paths.artifactsDir,
+    paths.memoryDir,
+  ]);
   const projectFile = path.join(paths.projectDir, "project.json");
   try {
     await fs.access(projectFile);
@@ -288,15 +321,6 @@ export async function ensureProjectRegistration(
       git_remote: null,
       created_at: new Date().toISOString(),
     });
-  }
-  for (const directory of [
-    paths.sessionsDir,
-    paths.evidenceDir,
-    paths.verdictsDir,
-    paths.artifactsDir,
-    paths.memoryDir,
-  ]) {
-    await ensurePrivateDir(directory);
   }
 }
 

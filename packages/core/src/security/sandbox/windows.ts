@@ -8,6 +8,10 @@ import {
   type SandboxRuntimeConfig,
 } from "@anthropic-ai/sandbox-runtime";
 import { ConfigError } from "../../foundation/config/index.ts";
+import {
+  getCachedWindowsAclOutput,
+  invalidateWindowsAclCache,
+} from "../../platform/fs.ts";
 import { isInsidePath, normalizeAbsolute } from "../../platform/path.ts";
 import {
   SandboxUnavailableError,
@@ -387,6 +391,71 @@ function hasInheritableSandboxDeny(
   });
 }
 
+interface WindowsSandboxUser {
+  sid: string;
+  name: string | undefined;
+}
+
+const cachedWindowsSandboxUsers = new Map<
+  string,
+  Promise<WindowsSandboxUser>
+>();
+const verifiedProtectedCodepunkHomes = new Set<string>();
+
+function resolveWindowsSandboxUser(
+  srtWin: { exe: string; prependArgs: readonly string[] },
+  codepunkHome: string,
+): Promise<WindowsSandboxUser> {
+  const key = `${srtWin.exe.toLowerCase()}\0${srtWin.prependArgs.join("\0")}`;
+  const cached = cachedWindowsSandboxUsers.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const pending = (async (): Promise<WindowsSandboxUser> => {
+    const status = await runWindowsCommand(srtWin.exe, [
+      ...srtWin.prependArgs,
+      "user",
+      "status",
+    ]);
+    if (status.code !== 0) {
+      throw new SandboxUnavailableError(
+        `cannot protect ${codepunkHome}: srt-win user status exited ${status.code}: ${status.stderr.trim() || status.stdout.trim()}`,
+      );
+    }
+    let sid: string | undefined;
+    let name: string | undefined;
+    try {
+      const parsed = JSON.parse(status.stdout) as {
+        user?: { sid?: unknown; name?: unknown };
+      };
+      if (typeof parsed.user?.sid === "string" && parsed.user.sid.length > 0) {
+        sid = parsed.user.sid;
+      }
+      if (typeof parsed.user?.name === "string") {
+        name = parsed.user.name;
+      }
+    } catch (error) {
+      throw new SandboxUnavailableError(
+        `cannot protect ${codepunkHome}: srt-win user status did not return JSON`,
+        { cause: error },
+      );
+    }
+    if (sid === undefined) {
+      throw new SandboxUnavailableError(
+        `cannot protect ${codepunkHome}: srt-win user status did not return the sandbox user SID`,
+      );
+    }
+    return { sid, name };
+  })();
+  cachedWindowsSandboxUsers.set(key, pending);
+  void pending.catch(() => {
+    if (cachedWindowsSandboxUsers.get(key) === pending) {
+      cachedWindowsSandboxUsers.delete(key);
+    }
+  });
+  return pending;
+}
+
 export async function protectWindowsCodepunkHome(
   codepunkHome: string,
   srtWinPath?: string,
@@ -394,49 +463,30 @@ export async function protectWindowsCodepunkHome(
   const srtWin = resolveSrtWin({
     path: srtWinPath ?? VENDORED_SRT_WIN_EXE,
   });
-  const status = await runWindowsCommand(srtWin.exe, [
-    ...srtWin.prependArgs,
-    "user",
-    "status",
-  ]);
-  if (status.code !== 0) {
-    throw new SandboxUnavailableError(
-      `cannot protect ${codepunkHome}: srt-win user status exited ${status.code}: ${status.stderr.trim() || status.stdout.trim()}`,
-    );
-  }
-  let sid: string | undefined;
-  let name: string | undefined;
-  try {
-    const parsed = JSON.parse(status.stdout) as {
-      user?: { sid?: unknown; name?: unknown };
-    };
-    if (typeof parsed.user?.sid === "string" && parsed.user.sid.length > 0) {
-      sid = parsed.user.sid;
-    }
-    if (typeof parsed.user?.name === "string") {
-      name = parsed.user.name;
-    }
-  } catch (error) {
-    throw new SandboxUnavailableError(
-      `cannot protect ${codepunkHome}: srt-win user status did not return JSON`,
-      { cause: error },
-    );
-  }
-  if (sid === undefined) {
-    throw new SandboxUnavailableError(
-      `cannot protect ${codepunkHome}: srt-win user status did not return the sandbox user SID`,
-    );
-  }
-  const icacls = windowsSystemExecutable("icacls.exe");
-  const current = await runWindowsCommand(icacls, [codepunkHome]);
-  if (current.code !== 0) {
-    throw new SandboxUnavailableError(
-      `cannot inspect the access list of ${codepunkHome}: ${current.stderr.trim() || `icacls exited ${current.code}`}`,
-    );
-  }
-  if (hasInheritableSandboxDeny(current.stdout, sid, name)) {
+  const protectionKey = `${srtWin.exe.toLowerCase()}\0${windowsPathKey(codepunkHome)}`;
+  if (verifiedProtectedCodepunkHomes.has(protectionKey)) {
     return;
   }
+  const icacls = windowsSystemExecutable("icacls.exe");
+  const cachedAcl = getCachedWindowsAclOutput(codepunkHome);
+  const [{ sid, name }, currentAclOutput] = await Promise.all([
+    resolveWindowsSandboxUser(srtWin, codepunkHome),
+    cachedAcl !== undefined
+      ? Promise.resolve(cachedAcl)
+      : runWindowsCommand(icacls, [codepunkHome]).then((current) => {
+          if (current.code !== 0) {
+            throw new SandboxUnavailableError(
+              `cannot inspect the access list of ${codepunkHome}: ${current.stderr.trim() || `icacls exited ${current.code}`}`,
+            );
+          }
+          return current.stdout;
+        }),
+  ]);
+  if (hasInheritableSandboxDeny(currentAclOutput, sid, name)) {
+    verifiedProtectedCodepunkHomes.add(protectionKey);
+    return;
+  }
+  invalidateWindowsAclCache(codepunkHome);
   const removed = await runWindowsCommand(icacls, [
     codepunkHome,
     "/remove:d",
@@ -466,6 +516,7 @@ export async function protectWindowsCodepunkHome(
       `the sandbox user deny ACE did not appear on ${codepunkHome}`,
     );
   }
+  verifiedProtectedCodepunkHomes.add(protectionKey);
 }
 
 export function windowsCodepunkHomeIsOutsideWriteRoots(
