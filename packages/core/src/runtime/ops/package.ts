@@ -1,10 +1,11 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 import { CLI_PACKAGE_NAME } from "codepunk-protocol";
 
-const execFileAsync = promisify(execFile);
+const MAX_NPM_OUTPUT_BYTES = 16 * 1024 * 1024;
+const REGISTRY_HINT_PATTERN =
+  /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|cnpmjs|npmmirror|timed out/iu;
 
 export { CLI_PACKAGE_NAME };
 
@@ -19,19 +20,30 @@ export interface NpmResult {
   stderr: string;
 }
 
+export interface NpmRunOptions {
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
+}
+
 export type NpmRunner = (
   invocation: NpmInvocation,
-  options: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number },
+  options: NpmRunOptions,
 ) => Promise<NpmResult>;
 
 export interface PackageActionOptions {
   prefix?: string | null;
+  registry?: string | null;
   version?: string;
   cwd?: string;
   dryRun?: boolean;
   npmCommand?: string;
   run?: NpmRunner;
   environment?: NodeJS.ProcessEnv;
+  onProgress?: (message: string) => void;
+  onStderr?: (chunk: string) => void;
 }
 
 export interface PackageActionResult {
@@ -113,6 +125,24 @@ export function nativeNpmInvocation(
   };
 }
 
+function appendCapped(
+  chunks: Buffer[],
+  currentBytes: number,
+  chunk: Buffer,
+  limit: number,
+): { bytes: number; exceeded: boolean } {
+  const remaining = limit - currentBytes;
+  if (remaining <= 0) {
+    return { bytes: currentBytes, exceeded: true };
+  }
+  if (chunk.length > remaining) {
+    chunks.push(chunk.subarray(0, remaining));
+    return { bytes: limit, exceeded: true };
+  }
+  chunks.push(chunk);
+  return { bytes: currentBytes + chunk.length, exceeded: false };
+}
+
 const defaultRunner: NpmRunner = async (invocation, options) => {
   const env = options.env ?? process.env;
   const native = nativeNpmInvocation(invocation, env);
@@ -124,28 +154,104 @@ const defaultRunner: NpmRunner = async (invocation, options) => {
         "cannot find npm-cli.js next to the running Node.js; reinstall Node.js or pass npmCommand",
     };
   }
-  try {
-    const result = await execFileAsync(native.command, native.args, {
+  const timeoutMs = options.timeoutMs ?? 300_000;
+  return await new Promise<NpmResult>((resolve) => {
+    const child = spawn(native.command, native.args, {
       cwd: options.cwd,
       env,
-      timeout: options.timeoutMs ?? 300_000,
-      maxBuffer: 16 * 1024 * 1024,
       shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     });
-    return { code: 0, stdout: result.stdout, stderr: result.stderr };
-  } catch (error) {
-    const failure = error as {
-      code?: number | string;
-      stdout?: string;
-      stderr?: string;
-      message?: string;
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let timedOut = false;
+    let overflowed = false;
+    let settled = false;
+
+    const finish = (result: NpmResult): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      resolve(result);
     };
-    return {
-      code: typeof failure.code === "number" ? failure.code : 1,
-      stdout: failure.stdout ?? "",
-      stderr: failure.stderr ?? failure.message ?? String(error),
-    };
-  }
+
+    const timer =
+      Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            child.kill("SIGTERM");
+            const forceKill = setTimeout(() => {
+              child.kill("SIGKILL");
+            }, 5_000);
+            forceKill.unref();
+          }, timeoutMs)
+        : null;
+    timer?.unref();
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      const next = appendCapped(
+        stdoutChunks,
+        stdoutBytes,
+        chunk,
+        MAX_NPM_OUTPUT_BYTES,
+      );
+      stdoutBytes = next.bytes;
+      if (next.exceeded && !overflowed) {
+        overflowed = true;
+        child.kill("SIGTERM");
+      }
+      options.onStdout?.(chunk.toString("utf8"));
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      const next = appendCapped(
+        stderrChunks,
+        stderrBytes,
+        chunk,
+        MAX_NPM_OUTPUT_BYTES,
+      );
+      stderrBytes = next.bytes;
+      if (next.exceeded && !overflowed) {
+        overflowed = true;
+        child.kill("SIGTERM");
+      }
+      options.onStderr?.(chunk.toString("utf8"));
+    });
+
+    child.on("error", (error) => {
+      finish({
+        code: 1,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr:
+          Buffer.concat(stderrChunks).toString("utf8") ||
+          (error instanceof Error ? error.message : String(error)),
+      });
+    });
+
+    child.on("close", (code) => {
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      let stderr = Buffer.concat(stderrChunks).toString("utf8");
+      if (timedOut) {
+        const note = `npm timed out after ${Math.round(timeoutMs / 1000)}s`;
+        stderr = stderr.trim().length > 0 ? `${stderr.trim()}\n${note}` : note;
+      } else if (overflowed) {
+        const note = "npm output exceeded 16 MiB buffer limit";
+        stderr = stderr.trim().length > 0 ? `${stderr.trim()}\n${note}` : note;
+      }
+      finish({
+        code: timedOut || overflowed ? 1 : (code ?? 1),
+        stdout,
+        stderr,
+      });
+    });
+  });
 };
 
 export const runNpmInvocation: NpmRunner = defaultRunner;
@@ -163,6 +269,32 @@ function normalizePrefix(prefix: string | null | undefined): string | null {
   return path.normalize(prefix);
 }
 
+function normalizeRegistry(registry: string | null | undefined): string | null {
+  if (registry === null || registry === undefined) {
+    return null;
+  }
+  const trimmed = registry.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new PackageActionError(
+      "package.registry_invalid",
+      `invalid npm registry URL: ${trimmed}`,
+    );
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new PackageActionError(
+      "package.registry_invalid",
+      `npm registry URL must use http:// or https://: ${trimmed}`,
+    );
+  }
+  return trimmed.replace(/\/+$/u, "");
+}
+
 function globalArgs(prefix: string | null): string[] {
   return prefix === null ? ["--global"] : ["--global", "--prefix", prefix];
 }
@@ -171,6 +303,7 @@ function invocation(
   verb: "install" | "upgrade" | "uninstall",
   prefix: string | null,
   version: string | null,
+  registry: string | null = null,
 ): NpmInvocation {
   if (verb === "uninstall") {
     return {
@@ -186,6 +319,7 @@ function invocation(
       "--no-audit",
       "--no-fund",
       ...(verb === "upgrade" ? ["--prefer-online"] : []),
+      ...(registry === null ? [] : ["--registry", registry]),
       `${CLI_PACKAGE_NAME}@${version ?? "latest"}`,
     ],
   };
@@ -226,25 +360,44 @@ function withCommand(
   };
 }
 
+function formatCommand(command: NpmInvocation): string {
+  return `${command.command} ${command.args.join(" ")}`;
+}
+
+function formatNpmFailure(result: NpmResult, registry: string | null): string {
+  const detail = result.stderr.trim() || result.stdout.trim() || "no output";
+  const hint =
+    registry === null && REGISTRY_HINT_PATTERN.test(detail)
+      ? " (hint: retry with --registry https://registry.npmjs.org if your configured npm mirror is unavailable or stalling)"
+      : "";
+  return `${detail}${hint}`;
+}
+
 async function run(
   base: PackageActionOptions,
   command: NpmInvocation,
+  streamStderr = false,
 ): Promise<NpmResult> {
   return (base.run ?? defaultRunner)(withCommand(base, command), {
     cwd: base.cwd ?? process.cwd(),
     ...(base.environment !== undefined ? { env: base.environment } : {}),
+    ...(streamStderr && base.onStderr !== undefined
+      ? { onStderr: base.onStderr }
+      : {}),
   });
 }
 
-function ensureSuccess(verb: string, result: NpmResult): void {
+function ensureSuccess(
+  verb: string,
+  result: NpmResult,
+  registry: string | null = null,
+): void {
   if (result.code === 0) {
     return;
   }
   throw new PackageActionError(
     "package.command_failed",
-    `npm ${verb} failed with exit code ${result.code}: ${
-      result.stderr.trim() || result.stdout.trim() || "no output"
-    }`,
+    `npm ${verb} failed with exit code ${result.code}: ${formatNpmFailure(result, registry)}`,
     result,
   );
 }
@@ -253,8 +406,12 @@ export async function installPackage(
   options: PackageActionOptions = {},
 ): Promise<PackageActionResult> {
   const prefix = normalizePrefix(options.prefix);
+  const registry = normalizeRegistry(options.registry);
   const version = options.version ?? null;
-  const command = withCommand(options, invocation("install", prefix, version));
+  const command = withCommand(
+    options,
+    invocation("install", prefix, version, registry),
+  );
   if (options.dryRun === true) {
     return {
       verb: "install",
@@ -269,8 +426,9 @@ export async function installPackage(
       rollbackVersion: null,
     };
   }
-  const result = await run(options, command);
-  ensureSuccess("install", result);
+  options.onProgress?.(`running ${formatCommand(command)}`);
+  const result = await run(options, command, true);
+  ensureSuccess("install", result, registry);
   return {
     verb: "install",
     packageName: CLI_PACKAGE_NAME,
@@ -289,10 +447,17 @@ export async function upgradePackage(
   options: PackageActionOptions = {},
 ): Promise<PackageActionResult> {
   const prefix = normalizePrefix(options.prefix);
-  const previousResult = await run(options, listInvocation(prefix));
+  const registry = normalizeRegistry(options.registry);
+  if (options.dryRun !== true) {
+    options.onProgress?.(`checking installed ${CLI_PACKAGE_NAME}...`);
+  }
+  const previousResult = await run(options, listInvocation(prefix), false);
   const previousVersion =
     previousResult.code === 0 ? installedVersion(previousResult.stdout) : null;
-  const command = withCommand(options, invocation("upgrade", prefix, "latest"));
+  const command = withCommand(
+    options,
+    invocation("upgrade", prefix, "latest", registry),
+  );
   if (options.dryRun === true) {
     return {
       verb: "upgrade",
@@ -307,7 +472,8 @@ export async function upgradePackage(
       rollbackVersion: null,
     };
   }
-  const result = await run(options, command);
+  options.onProgress?.(`running ${formatCommand(command)}`);
+  const result = await run(options, command, true);
   if (result.code === 0) {
     return {
       verb: "upgrade",
@@ -322,24 +488,28 @@ export async function upgradePackage(
       rollbackVersion: null,
     };
   }
+  const failureDetail = formatNpmFailure(result, registry);
   if (previousVersion === null) {
-    ensureSuccess("upgrade", result);
+    ensureSuccess("upgrade", result, registry);
   }
   const rollbackCommand = withCommand(
     options,
-    invocation("install", prefix, previousVersion),
+    invocation("install", prefix, previousVersion, registry),
   );
-  const rollback = await run(options, rollbackCommand);
+  options.onProgress?.(
+    `npm upgrade failed (exit ${result.code}); rolling back to ${previousVersion}...`,
+  );
+  const rollback = await run(options, rollbackCommand, true);
   if (rollback.code !== 0) {
     throw new PackageActionError(
       "package.rollback_failed",
-      `npm upgrade failed and rollback to ${previousVersion} also failed`,
+      `npm upgrade failed (${failureDetail}) and rollback to ${previousVersion} also failed`,
       result,
     );
   }
   throw new PackageActionError(
     "package.upgrade_rolled_back",
-    `npm upgrade failed with exit code ${result.code}; restored ${previousVersion}`,
+    `npm upgrade failed with exit code ${result.code} (${failureDetail}); restored ${previousVersion}`,
     result,
   );
 }
@@ -480,7 +650,8 @@ export async function uninstallPackage(
       rollbackVersion: null,
     };
   }
-  const result = await run(options, command);
+  options.onProgress?.(`running ${formatCommand(command)}`);
+  const result = await run(options, command, true);
   ensureSuccess("uninstall", result);
   return {
     verb: "uninstall",

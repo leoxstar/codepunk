@@ -402,8 +402,8 @@ function configurationSubcommandUsage(
     case "uninstall":
       return [
         "usage:",
-        "  codepunk install [--prefix <dir>] [--package-version <v>] [--dry-run]",
-        "  codepunk upgrade [--check] [--prefix <dir>] [--dry-run] [--json]",
+        "  codepunk install [--prefix <dir>] [--registry <url>] [--package-version <v>] [--dry-run]",
+        "  codepunk upgrade [--check] [--prefix <dir>] [--registry <url>] [--dry-run] [--json]",
         "  codepunk uninstall [--prefix <dir>] [--dry-run]",
       ];
     default:

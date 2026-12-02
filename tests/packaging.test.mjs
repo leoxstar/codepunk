@@ -80,6 +80,7 @@ test("upgrade rolls back to the previous version when npm fails", async () => {
     (error) => {
       assert.equal(error.code, "package.upgrade_rolled_back");
       assert.match(error.message, /restored 0\.0\.0/u);
+      assert.match(error.message, /registry unavailable/u);
       return true;
     },
   );
@@ -88,6 +89,96 @@ test("upgrade rolls back to the previous version when npm fails", async () => {
   assert.ok(calls[1].args.includes("--prefer-online"));
   assert.equal(calls[1].args.at(-1), "codepunk-cli@latest");
   assert.equal(calls[2].args.at(-1), "codepunk-cli@0.0.0");
+});
+
+test("upgrade supports --registry, streams progress/stderr, and hints on mirror stalls", async () => {
+  const progress = [];
+  const streamedStderr = [];
+  const calls = [];
+  const run = async (invocation, options) => {
+    calls.push(invocation);
+    if (invocation.args[0] === "list") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ dependencies: {} }),
+        stderr: "",
+      };
+    }
+    options.onStderr?.(
+      "npm http fetch GET https://r.cnpmjs.org/pkg failed with ECONNRESET\n",
+    );
+    return {
+      code: 1,
+      stdout: "",
+      stderr: "npm error code ECONNRESET\nhttps://r.cnpmjs.org/pkg",
+    };
+  };
+  await assert.rejects(
+    () =>
+      core.upgradePackage({
+        prefix: "/tmp/codepunk-prefix",
+        run,
+        onProgress: (msg) => progress.push(msg),
+        onStderr: (chunk) => streamedStderr.push(chunk),
+      }),
+    (error) => {
+      assert.equal(error.code, "package.command_failed");
+      assert.match(error.message, /ECONNRESET/u);
+      assert.match(error.message, /--registry https:\/\/registry\.npmjs\.org/u);
+      return true;
+    },
+  );
+  assert.ok(progress.some((line) => /checking installed/u.test(line)));
+  assert.ok(progress.some((line) => /running npm install/u.test(line)));
+  assert.ok(streamedStderr.some((chunk) => /ECONNRESET/u.test(chunk)));
+
+  const withRegistry = await core.upgradePackage({
+    prefix: "/tmp/codepunk-prefix",
+    registry: "https://registry.npmjs.org/",
+    dryRun: true,
+    run,
+  });
+  const regIndex = withRegistry.command.args.indexOf("--registry");
+  assert.ok(regIndex >= 0);
+  assert.equal(
+    withRegistry.command.args[regIndex + 1],
+    "https://registry.npmjs.org",
+  );
+
+  await assert.rejects(
+    () =>
+      core.upgradePackage({
+        prefix: "/tmp/codepunk-prefix",
+        registry: "file:///tmp/bad",
+        dryRun: true,
+        run,
+      }),
+    (error) => error.code === "package.registry_invalid",
+  );
+});
+
+test("runNpmInvocation streams stderr and reports timeout cleanly", async () => {
+  const packageModule = await importSource(
+    "packages/core/src/runtime/ops/package.ts",
+  );
+  const chunks = [];
+  const res = await packageModule.runNpmInvocation(
+    {
+      command: process.execPath,
+      args: [
+        "-e",
+        "process.stderr.write('stream-probe\\n'); setTimeout(() => {}, 5000);",
+      ],
+    },
+    {
+      cwd: REPO_ROOT,
+      timeoutMs: 250,
+      onStderr: (chunk) => chunks.push(chunk),
+    },
+  );
+  assert.notEqual(res.code, 0);
+  assert.ok(chunks.join("").includes("stream-probe"));
+  assert.match(res.stderr, /timed out/u);
 });
 
 test(

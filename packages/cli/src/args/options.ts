@@ -57,6 +57,7 @@ export interface CliOptions {
   output: string | undefined;
   scope: "user" | "project" | undefined;
   prefix: string | undefined;
+  registry: string | undefined;
   packageVersion: string | undefined;
   baseUrl: string | undefined;
   api: string | undefined;
