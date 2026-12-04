@@ -30,6 +30,7 @@ const CHECK_SCRIPT = path.join(REPO_ROOT, "scripts", "check-repo.mjs");
 const COPY_EXCLUSIONS = new Set([
   ".git",
   ".tsbuildinfo",
+  ".worktrees",
   "coverage",
   "dist",
   "node_modules",
@@ -174,6 +175,8 @@ async function copyRepositoryToTemporaryDirectory() {
       if (!relative || relative.startsWith("..")) {
         return true;
       }
+      // A linked worktree carries a full checkout of the product tree; copying
+      // it would plant thousands of tracked-path violations in the fixture.
       return !relative
         .split(path.sep)
         .some((segment) => COPY_EXCLUSIONS.has(segment));
@@ -1639,6 +1642,119 @@ test("0003 checker negative controls are isolated and reversible", async (t) => 
       }
       await assertRestored("restored duplicate fixed runner line");
     });
+
+    await t.test(
+      "rule table rejects an undocumented checker rule",
+      async () => {
+        const relativePath = "docs/DEVELOPMENT.md";
+        const restore = await replaceFile(
+          fixture.root,
+          relativePath,
+          (content) => {
+            const mutated = content.replace(
+              "| `repo.internal`",
+              "| `repo.internalRetired`",
+            );
+            assert.notEqual(
+              mutated,
+              content,
+              "row rename must change the table",
+            );
+            return mutated;
+          },
+        );
+        try {
+          const result = await runCheckInProcess(fixture.root);
+          assertRuleFailure(result, "docs.rules", relativePath);
+          assert.match(
+            outputOf(result),
+            /checker can emit repo\.internal but the rule table does not document it/u,
+          );
+        } finally {
+          await restore();
+        }
+        await assertRestored("restored documented rule row");
+      },
+    );
+
+    await t.test("rule table rejects a rule no checker emits", async () => {
+      const relativePath = "docs/DEVELOPMENT.md";
+      const restore = await replaceFile(
+        fixture.root,
+        relativePath,
+        (content) => {
+          const mutated = content.replace(
+            "| `repo.docs`",
+            "| `repo.docsRetired`\n| `repo.docs`",
+          );
+          assert.notEqual(mutated, content, "extra row must change the table");
+          return mutated;
+        },
+      );
+      try {
+        const result = await runCheckInProcess(fixture.root);
+        assertRuleFailure(result, "docs.rules", relativePath);
+        assert.match(
+          outputOf(result),
+          /rule table documents repo\.docsRetired but no checker emits it/u,
+        );
+      } finally {
+        await restore();
+      }
+      await assertRestored("restored extra rule row removal");
+    });
+
+    await t.test(
+      "documented command rejects an unknown root script",
+      async () => {
+        const relativePath = "AGENTS.md";
+        const restore = await replaceFile(
+          fixture.root,
+          relativePath,
+          (content) =>
+            content.replace(
+              "`pnpm run typecheck`",
+              "`pnpm run typecheck` and `pnpm run ghost-gate`",
+            ),
+        );
+        try {
+          const result = await runCheckInProcess(fixture.root);
+          assertRuleFailure(result, "docs.commands", relativePath);
+          assert.match(
+            outputOf(result),
+            /documented "pnpm run ghost-gate" is not a root package\.json script/u,
+          );
+        } finally {
+          await restore();
+        }
+        await assertRestored("restored documented command");
+      },
+    );
+
+    await t.test(
+      "documented command accepts pnpm builtins and prose",
+      async () => {
+        const relativePath = "AGENTS.md";
+        const restore = await replaceFile(
+          fixture.root,
+          relativePath,
+          (content) =>
+            content.replace(
+              "`pnpm run typecheck`",
+              "`pnpm install --frozen-lockfile` and `pnpm run typecheck`; a pnpm workspace",
+            ),
+        );
+        try {
+          assertClean(
+            await runCheckInProcess(fixture.root),
+            "builtin install and prose must not look like unknown scripts",
+          );
+        } finally {
+          await restore();
+        }
+        await assertRestored("restored builtin command line");
+      },
+    );
 
     await t.test("CI rejects removing the lint gate step", async () => {
       const restore = await replaceFile(

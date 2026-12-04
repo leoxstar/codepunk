@@ -207,35 +207,53 @@ missing `rg`/`fd` (using built-in Seatbelt); on Windows it installs pinned
 `scripts/checks/{shared,hygiene,security,packages,architecture,ci,docs,compat}.mjs`
 and reports stable rule identifiers:
 
+<!-- rule-ids:start -->
+
 | Rule                       | Guards                                                                    |
 | -------------------------- | ------------------------------------------------------------------------- |
-| `repo.root`                | Only reviewed root entries are present                                    |
+| `ci.contract`              | Structural workflow triggers, composite setup, actions, runners, gates    |
+| `cli.cycle`                | No inter-layer cycle among CLI TUI modules                                |
+| `cli.import`               | Eager CLI argument and command modules do not statically import the TUI   |
+| `cli.layer`                | CLI TUI layers satisfy dstLayer <= srcLayer                               |
+| `cli.size`                 | CLI file and function size caps                                           |
+| `code.duplicate`           | No duplicated function bodies across packages                             |
+| `compat.corpus`            | Compatibility fixtures match their manifest digests and stay tracked      |
+| `core.cycle`               | No dependency cycle among core modules                                    |
+| `core.layer`               | Core layers satisfy dstLayer <= srcLayer                                  |
+| `core.size`                | Core source file size cap (<= 1,500 lines)                                |
+| `deps.direction`           | Internal dependencies follow the package direction                        |
+| `deps.lock`                | Structural lockfile version, catalog, workspace links, SHA-512 integrity  |
+| `deps.pin`                 | Exact catalog: pins and catalog: / workspace:* manifest references        |
+| `deps.review`              | No unreviewed dependency, override, or lifecycle hook                     |
+| `docs.absolute`            | Markdown does not link to an absolute path                                |
+| `docs.commands`            | Documented pnpm commands name a root package.json script                  |
+| `docs.contract`            | Development docs record reviewed commands, pins, and dependency risk      |
+| `docs.link`                | Local Markdown links resolve inside the repository                        |
+| `docs.platforms`           | Exact runner line in three docs and the ordered seven-row CI target table |
+| `docs.rules`               | Every rule the checker can emit is documented here, and nothing else is   |
+| `eval.baseline`            | Eval baseline requires every case to pass with zero failures              |
+| `eval.contract`            | Deterministic eval entry point and cases exist                            |
+| `hygiene.binary`           | No binary or NUL-containing file in the product tree                      |
+| `hygiene.env`              | No local environment or credential file; templates remain allowed         |
+| `hygiene.forbidden`        | No research, runtime, generated, log, or editor artifact                  |
+| `pkg.built`                | Built entry points exist and are newer than source (tsc -b aware)         |
+| `pkg.exports`              | One public entry point with import/type targets and no deep exports       |
+| `pkg.layout`               | Exactly the three product packages exist                                  |
+| `pkg.license`              | Every package ships the root license                                      |
+| `pkg.manifest`             | Identity, module type, license, .node-version, build.mjs, scripts         |
+| `pkg.pack`                 | Packed tarball contains exactly the reviewed files                        |
+| `release-smoke`            | Structural workflow_dispatch, 6 Unix runners, actions, forbidden steps    |
+| `repo.controls`            | Negative-control corpus covers every required rule ID                     |
 | `repo.docs`                | Required product documentation exists                                     |
 | `repo.lineEndings`         | LF policy and no carriage returns in repository text files                |
-| `docs.link`                | Local Markdown links resolve inside the repository                        |
-| `docs.absolute`            | Markdown does not link to an absolute path                                |
-| `docs.contract`            | Documentation records reviewed commands, pins, and dependency risk        |
-| `docs.platforms`           | Exact runner line in three docs and the ordered seven-row CI target table |
-| `pkg.layout`               | Exactly the three product packages exist                                  |
-| `pkg.manifest`             | Identity, module type, license, `.node-version`, `build.mjs`, scripts     |
-| `pkg.exports`              | One public entry point with import/type targets and no deep exports       |
-| `pkg.built`                | Built entry points exist and are newer than source (`tsc -b` aware)       |
-| `deps.direction`           | Internal dependencies follow the package direction                        |
-| `deps.pin`                 | Exact `catalog:` pins and `catalog:` / `workspace:*` manifest references  |
-| `deps.review`              | No unreviewed dependency, override, or lifecycle hook                     |
-| `deps.lock`                | Structural lockfile version, catalog, workspace links, SHA-512 integrity  |
-| `source.import`            | No upward, deep, escaping, computed, or research import                   |
-| `cli.size` / `cli.import`  | CLI file/function size caps and lazy TUI boundary                         |
-| `core.size`                | Core source file size cap (`<= 1,500` lines)                              |
-| `ci.contract`              | Structural workflow triggers, composite setup, actions, runners, gates    |
-| `release-smoke`            | Structural `workflow_dispatch`, 6 Unix runners, actions, forbidden steps  |
-| `repo.controls`            | Negative-control corpus covers every required rule ID                     |
-| `hygiene.forbidden`        | No research, runtime, generated, log, or editor artifact                  |
-| `hygiene.env`              | No local environment or credential file; templates remain allowed         |
-| `hygiene.binary`           | No binary or NUL-containing file in the product tree                      |
+| `repo.root`                | Only reviewed root entries are present                                    |
+| `repo.internal`            | The check runner itself failed unexpectedly                               |
 | `security.absolute-path`   | No local personal absolute path                                           |
 | `security.credential`      | No obvious credential-shaped value                                        |
 | `security.research-import` | No import from verification or research material                          |
+| `source.import`            | No upward, deep, escaping, computed, or research import                   |
+
+<!-- rule-ids:end -->
 
 ## Release checklist
 

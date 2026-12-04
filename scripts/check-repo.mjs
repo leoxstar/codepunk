@@ -14,6 +14,10 @@ import {
 } from "./checks/architecture.mjs";
 import { checkCiContract } from "./checks/ci.mjs";
 import {
+  checkDocumentedCommands,
+  checkRuleIdDocumentation,
+} from "./checks/claims.mjs";
+import {
   checkCompatCorpus,
   checkControlCorpus,
   checkEvalContract,
@@ -48,6 +52,32 @@ import {
   readJson,
   sameSet,
 } from "./checks/shared.mjs";
+
+/** Documents whose literal commands and rule claims must match the code. */
+const AGENT_FACING_DOCUMENTS = [
+  "AGENTS.md",
+  "README.md",
+  "CONTRIBUTING.md",
+  "SECURITY.md",
+  "docs/DEVELOPMENT.md",
+  "docs/RELEASING.md",
+  "docs/ARCHITECTURE.md",
+  "docs/PLATFORMS.md",
+  "packages/cli/README.md",
+  ".github/PULL_REQUEST_TEMPLATE.md",
+];
+
+const CHECKER_SOURCES = [
+  "scripts/check-repo.mjs",
+  "scripts/checks/architecture.mjs",
+  "scripts/checks/ci.mjs",
+  "scripts/checks/claims.mjs",
+  "scripts/checks/compat.mjs",
+  "scripts/checks/docs.mjs",
+  "scripts/checks/hygiene.mjs",
+  "scripts/checks/packages.mjs",
+  "scripts/checks/security.mjs",
+];
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const SCRIPT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
@@ -111,6 +141,16 @@ export async function checkRepository({
   await checkCiContract(normalizedRoot, scanned, add);
   await checkDocumentationContract(normalizedRoot, add);
   await checkPlatformDocumentation(normalizedRoot, add);
+  await checkDocumentedCommands(normalizedRoot, AGENT_FACING_DOCUMENTS, add);
+  await checkRuleIdDocumentation(
+    normalizedRoot,
+    await Promise.all(
+      CHECKER_SOURCES.map((relativePath) =>
+        readFile(path.join(normalizedRoot, relativePath), "utf8"),
+      ),
+    ),
+    add,
+  );
   await checkControlCorpus(normalizedRoot, add);
   await checkCompatCorpus(normalizedRoot, add);
   checkEvalContract(normalizedRoot, add);
